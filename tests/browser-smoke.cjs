@@ -72,5 +72,21 @@ const {pathToFileURL}=require('node:url');
     await page.waitForFunction(()=>document.getElementById('continueMeta').textContent.includes('共 '+totalPages+' 頁'));
     assert.equal(await page.locator('#bgReadToggle').isVisible(),false);assert.equal(await page.locator('#s2tToggle').isVisible(),false);assert.equal(await page.locator('#elderControls').isVisible(),false);
     await page.screenshot({path:path.join(root,'test-results/mobile-home.png')});assert.deepEqual(errors,[]);console.log('PASS home has no reader-control overlap; no runtime errors');
+    // 網址開啟：辨識各種輸入、Markdown 文字版轉段落、轉出的 EPUB 能被閱讀器打開（不連網）
+    const parsed=await page.evaluate(()=>['https://arxiv.org/abs/1706.03762v7','arXiv:2101.00001','10.3390/educsci13010021','https://doi.org/10.1000/xyz123.','EJ1172284','https://eric.ed.gov/?id=ED600000','example.com/paper.pdf','hello world']
+      .map(s=>{const r=__urlImport.parseInput(s);return r?r.kind+':'+(r.id||r.doi||r.url):'null';}));
+    assert.deepEqual(parsed,['arxiv:1706.03762v7','arxiv:2101.00001','doi:10.3390/educsci13010021','doi:10.1000/xyz123','eric:EJ1172284','eric:ED600000','url:https://example.com/paper.pdf','null']);
+    const md=await page.evaluate(()=>__urlImport.mdToBlocks('# Title\n\n*   [Home](https://x)\n\n2.1. Method details\n\nSome **bold** text with a [link](https://y).\n\n> 19\n\n- item one').map(b=>b.t+':'+b.x));
+    assert.deepEqual(md,['h1:Title','h3:2.1. Method details','p:Some bold text with a link.','li:item one']);
+    const epubPages=await page.evaluate(async()=>{const buf=await __urlImport.buildEpub('URL smoke test',['來源：test'],[{t:'h2',x:'Introduction'},{t:'p',x:'Hello world. '.repeat(40)},{t:'li',x:'one'}]);
+      await openAnyFile(new File([buf],'URL smoke test.epub',{type:'application/epub+zip'}));return {pages:totalPages,type:docType,toc:flowToc.length};});
+    assert.equal(epubPages.type,'flow');assert.ok(epubPages.pages>=1);console.log('PASS URL import parsing and generated EPUB opens');
+    // 書庫資料夾：建立、放進、篩選、刪除資料夾不刪書
+    const folders=await page.evaluate(async()=>{for(let i=0;i<50&&!(await libAll()).some(b=>b.name==='URL smoke test.epub');i++)await new Promise(r=>setTimeout(r,100));setElderMode(false);setShelfFolders(['論文']);const all=await libAll();await moveBookToFolder(all[0].id,'論文');setShelfFolderCur('論文');await renderShelf();
+      const inFolder=document.querySelectorAll('#shelfGrid .bookcard').length,chips=[...document.querySelectorAll('#folderBar .fchip')].map(c=>c.textContent.replace(/\s+/g,' ').trim());
+      setShelfFolders([]);setShelfFolderCur('');const r=await libGet(all[0].id);r.folder='';await libPut(r);await renderShelf();
+      return {inFolder,chips,total:all.length,after:document.querySelectorAll('#shelfGrid .bookcard').length};});
+    assert.equal(folders.inFolder,1);assert.ok(folders.chips.some(c=>c.startsWith('📁 論文 1')));assert.equal(folders.after,folders.total);
+    assert.deepEqual(errors,[]);console.log('PASS shelf folders filter books and keep them when the folder is removed');
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -156,6 +156,33 @@
   .bookcard .bdel{position:absolute;top:6px;right:6px;width:28px;height:28px;border:none;border-radius:8px;background:rgba(0,0,0,.55);color:#fff;font-size:13px;cursor:pointer;opacity:0;transition:.15s;display:flex;align-items:center;justify-content:center}
   .bookcard:hover .bdel{opacity:1}
   @media (hover:none){.bookcard .bdel{opacity:.85}}
+  /* 書庫資料夾 */
+  .folder-bar{display:flex;gap:8px;align-items:center;margin-top:12px;overflow-x:auto;padding-bottom:4px;scrollbar-width:thin}
+  .folder-bar .fchip{flex:0 0 auto;height:34px;border-radius:999px;padding:0 14px;font-size:13px;white-space:nowrap;display:flex;align-items:center;gap:6px}
+  .folder-bar .fchip .n{font-size:11px;opacity:.7}
+  .folder-bar .fchip.on{border-color:var(--brass)!important;box-shadow:inset 0 0 0 1px var(--brass);font-weight:700}
+  .folder-bar .fchip.drop-hi{border-color:var(--brass)!important;background:rgba(214,161,74,.25)!important}
+  .folder-bar .fchip.add{border-style:dashed}
+  .folder-tools{display:flex;gap:8px;align-items:center;margin-top:8px;font-size:12px;color:var(--ink-dim);flex-wrap:wrap}
+  .folder-tools .btn{height:30px;font-size:12px;padding:0 10px}
+  .shelf-empty-folder{grid-column:1/-1;padding:28px 12px;text-align:center;color:var(--ink-dim);font-size:13px;line-height:1.8;border:1px dashed var(--bar-line);border-radius:12px}
+  .bookcard .bmore{position:absolute;top:6px;right:6px;width:30px;height:30px;border:none;border-radius:8px;background:rgba(0,0,0,.6);color:#fff;font-size:16px;font-weight:700;cursor:pointer;opacity:0;transition:.15s;display:flex;align-items:center;justify-content:center;z-index:3}
+  .bookcard:hover .bmore,.bookcard .bmore:focus-visible{opacity:1}
+  @media (hover:none){.bookcard .bmore{opacity:.9}}
+  .bookcard .bfolder{font-size:10.5px;color:var(--ink-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .bookcard.dragging{opacity:.45}
+  .shelf-menu{position:fixed;z-index:120;min-width:210px;max-width:min(300px,92vw);max-height:70vh;overflow:auto;background:#13161c;color:var(--ink);border:1px solid var(--bar-line);border-radius:12px;padding:6px;box-shadow:0 12px 32px rgba(0,0,0,.45);display:none}
+  .shelf-menu .sm-title{font-size:11px;color:var(--ink-dim);padding:6px 10px 4px}
+  .shelf-menu button{display:flex;width:100%;align-items:center;gap:8px;text-align:left;background:none;border:none;color:inherit;font-size:14px;padding:9px 10px;border-radius:8px;cursor:pointer}
+  .shelf-menu button:hover,.shelf-menu button:focus-visible{background:rgba(214,161,74,.18)}
+  .shelf-menu button.cur{font-weight:700}
+  .shelf-menu button.danger{color:#ff9b8f}
+  .shelf-menu hr{border:none;border-top:1px solid var(--bar-line);margin:4px 6px}
+  body.theme-day .shelf-menu{background:#fff;color:#101820;border-color:#c9d2db}
+  body.theme-day .shelf-menu button.danger{color:#b42318}
+  body.theme-sepia .shelf-menu{background:#3d3325;color:#fffaf0}
+  body.elder-mode .folder-bar .fchip{height:42px;font-size:16px}
+  body.elder-mode .shelf-menu button{font-size:17px;padding:12px}
   .drop label.autosave{display:flex;align-items:center;justify-content:center;gap:7px;margin-top:14px;font-size:13px;color:var(--ink-dim);cursor:pointer;user-select:none}
   @media (max-width:640px){.shelf-grid{grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px}.empty-inner{gap:16px}}
   .hint{margin-top:22px;font-size:12px;color:#6b7280;line-height:1.7;user-select:text}
@@ -589,6 +616,8 @@
             <button class="btn primary" id="openBtn2"><span class="ico">📂</span><span class="t">開啟新檔案</span></button>
           </span>
         </h2>
+        <div class="folder-bar" id="folderBar" role="tablist" aria-label="資料夾"></div>
+        <div class="folder-tools" id="folderTools" style="display:none"></div>
         <div class="shelf-grid" id="shelfGrid"></div>
       </div>
       <div class="drop" id="drop">
@@ -1463,7 +1492,9 @@ async function saveToLibrary(file){
     await libPut({id,name:file.name,size:file.size,pages:totalPages,cover,
       scanned:docType==='pdf'?isScannedPdf:false,
       ocrComplete:old?!!old.ocrComplete:false,
-      addedAt:old?old.addedAt:Date.now(),lastOpened:Date.now(),data:file});
+      addedAt:old?old.addedAt:Date.now(),lastOpened:Date.now(),data:file,
+      folder:old?(old.folder||''):shelfFolderForNewBook(),
+      src:(file&&file.__srcUrl)||(old&&old.src)||''});
     if(!old)toast('已存入書櫃 📚');
     if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
     renderShelf(); updateUsage();
@@ -1485,41 +1516,180 @@ async function openFromLibrary(id){
 }
 function escHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function fmtMB(n){return n>=1048576?(n/1048576).toFixed(1)+' MB':Math.round(n/1024)+' KB';}
+/* ---------- 書庫資料夾：把書分類（論文、小說、教學…）----------
+   資料夾清單存在 localStorage（shelf_folders），每本書屬於哪個資料夾記在書庫紀錄的 folder 欄位。
+   刪除資料夾不會刪書，書會回到「未分類」。選著某個資料夾時新開的書會直接放進去。 */
+const SHELF_ALL='', SHELF_NONE='\u0000none';
+function shelfFolders(){ try{ const a=JSON.parse(lsGet('shelf_folders','[]')); return Array.isArray(a)?a.filter(x=>typeof x==='string'&&x.trim()):[]; }catch(e){ return []; } }
+function setShelfFolders(a){ lsSet('shelf_folders',JSON.stringify([...new Set(a.map(x=>String(x).trim()).filter(Boolean))])); }
+let shelfFolderCur=lsGet('shelf_folder_cur',SHELF_ALL);
+function setShelfFolderCur(f){ shelfFolderCur=f; lsSet('shelf_folder_cur',f); }
+function shelfFolderForNewBook(){ return (shelfFolderCur&&shelfFolderCur!==SHELF_NONE&&shelfFolders().includes(shelfFolderCur))?shelfFolderCur:''; }
+function askFolderName(title,def){
+  const n=(prompt(title,def||'')||'').replace(/\s+/g,' ').trim().slice(0,40);
+  if(!n)return '';
+  if(n===SHELF_NONE)return '';
+  return n;
+}
+async function createShelfFolder(){
+  const n=askFolderName('新資料夾名稱（例如：論文、小說、教學）');
+  if(!n)return '';
+  const list=shelfFolders(); if(!list.includes(n)){ list.push(n); setShelfFolders(list); }
+  return n;
+}
+async function moveBookToFolder(id,folder){
+  try{ const r=await libGet(id); if(!r)return; r.folder=folder||''; await libPut(r); }catch(e){ toast('移動失敗'); return; }
+  toast(folder?'已放進「'+folder+'」📁':'已移出資料夾');
+  renderShelf();
+}
+async function downloadLibraryBook(id){
+  try{
+    const r=await libGet(id); if(!r||!r.data){ toast('找不到這本書的檔案'); return; }
+    const url=URL.createObjectURL(r.data); const a=document.createElement('a');
+    a.href=url; a.download=r.name||'book'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),30000);
+    toast('已開始下載「'+(r.name||'')+'」');
+  }catch(e){ toast('下載失敗'); }
+}
+let shelfMenuEl=null;
+function closeShelfMenu(){ if(shelfMenuEl)shelfMenuEl.style.display='none'; }
+function openShelfMenu(anchor,items){
+  if(!shelfMenuEl){
+    shelfMenuEl=document.createElement('div'); shelfMenuEl.className='shelf-menu'; shelfMenuEl.setAttribute('role','menu'); document.body.appendChild(shelfMenuEl);
+    document.addEventListener('pointerdown',e=>{ if(shelfMenuEl.style.display!=='none'&&!shelfMenuEl.contains(e.target)&&!e.target.closest('.bmore'))closeShelfMenu(); },true);
+    document.addEventListener('keydown',e=>{ if(e.key==='Escape')closeShelfMenu(); });
+    window.addEventListener('resize',closeShelfMenu);
+  }
+  shelfMenuEl.innerHTML='';
+  items.forEach(it=>{
+    if(it==='-'){ shelfMenuEl.appendChild(document.createElement('hr')); return; }
+    if(it.title){ const t=document.createElement('div'); t.className='sm-title'; t.textContent=it.title; shelfMenuEl.appendChild(t); return; }
+    const b=document.createElement('button'); b.type='button'; b.setAttribute('role','menuitem');
+    if(it.cls)b.className=it.cls; b.textContent=it.label;
+    b.onclick=e=>{ e.stopPropagation(); closeShelfMenu(); it.run(); };
+    shelfMenuEl.appendChild(b);
+  });
+  shelfMenuEl.style.display='block';
+  const r=anchor.getBoundingClientRect(), w=shelfMenuEl.offsetWidth, h=shelfMenuEl.offsetHeight;
+  let left=Math.min(Math.max(8,r.right-w),window.innerWidth-w-8), top=r.bottom+6;
+  if(top+h>window.innerHeight-8)top=Math.max(8,r.top-h-6);
+  shelfMenuEl.style.left=left+'px'; shelfMenuEl.style.top=top+'px';
+  const first=shelfMenuEl.querySelector('button'); if(first)try{first.focus({preventScroll:true});}catch(e){}
+}
+function bookMenuItems(b){
+  const folders=shelfFolders(), items=[{title:'放進資料夾'}];
+  folders.forEach(f=>items.push({label:(b.folder===f?'✓ ':'📁 ')+f,cls:b.folder===f?'cur':'',run:()=>{ if(b.folder!==f)moveBookToFolder(b.id,f); }}));
+  items.push({label:'＋ 新資料夾…',run:async()=>{ const n=await createShelfFolder(); if(n)moveBookToFolder(b.id,n); }});
+  if(b.folder)items.push({label:'↩ 移出資料夾（未分類）',run:()=>moveBookToFolder(b.id,'')});
+  items.push('-');
+  items.push({label:'💾 下載到這台裝置',run:()=>downloadLibraryBook(b.id)});
+  if(b.src)items.push({label:'🔗 打開原始網址',run:()=>window.open(b.src,'_blank','noopener')});
+  items.push('-');
+  items.push({label:'🗑 從書庫移除',cls:'danger',run:async()=>{
+    if(!confirm('要從書庫移除「'+b.name+'」嗎？\n（閱讀進度與筆記標記會保留，重新匯入同一個檔案就會接回來）'))return;
+    try{await libDel(b.id);}catch(_){}
+    renderShelf(); updateUsage(); toast('已從書庫移除');
+  }});
+  return items;
+}
+function renderFolderBar(books,folders){
+  const bar=$('folderBar'),tools=$('folderTools'); if(!bar)return;
+  const count=f=>books.filter(b=>f===SHELF_ALL?true:f===SHELF_NONE?!b.folder||!folders.includes(b.folder):b.folder===f).length;
+  const chips=[{f:SHELF_ALL,label:'📚 全部'}];
+  if(folders.length){ folders.forEach(f=>chips.push({f,label:'📁 '+f})); chips.push({f:SHELF_NONE,label:'未分類'}); }
+  bar.innerHTML='';
+  chips.forEach(c=>{
+    const b=document.createElement('button'); b.type='button'; b.className='btn fchip'+(shelfFolderCur===c.f?' on':'');
+    b.setAttribute('role','tab'); b.setAttribute('aria-selected',shelfFolderCur===c.f?'true':'false');
+    b.innerHTML=escHtml(c.label)+' <span class="n">'+count(c.f)+'</span>';
+    b.onclick=()=>{ setShelfFolderCur(c.f); renderShelf(); };
+    if(c.f!==SHELF_ALL){       // 電腦：把書拖到資料夾上就能放進去
+      const target=c.f===SHELF_NONE?'':c.f;
+      b.addEventListener('dragover',e=>{ if(e.dataTransfer&&[...e.dataTransfer.types].includes('text/x-shelf-book')){ e.preventDefault(); e.stopPropagation(); b.classList.add('drop-hi'); } });
+      b.addEventListener('dragleave',()=>b.classList.remove('drop-hi'));
+      b.addEventListener('drop',e=>{ const id=e.dataTransfer&&e.dataTransfer.getData('text/x-shelf-book'); b.classList.remove('drop-hi'); if(!id)return; e.preventDefault(); e.stopPropagation(); moveBookToFolder(id,target); });
+    }
+    bar.appendChild(b);
+  });
+  const add=document.createElement('button'); add.type='button'; add.className='btn fchip add'; add.textContent='＋ 新資料夾';
+  add.title='新增資料夾來分類書本';
+  add.onclick=async()=>{ const n=await createShelfFolder(); if(n){ setShelfFolderCur(n); renderShelf(); toast('已建立「'+n+'」。按書卡右上角「⋯」就能把書放進來'); } };
+  bar.appendChild(add);
+  // 選著某個資料夾時：改名／刪除
+  if(shelfFolderCur&&shelfFolderCur!==SHELF_NONE){
+    const cur=shelfFolderCur;
+    tools.style.display='flex';
+    tools.innerHTML='<span>📁 '+escHtml(cur)+'　· 新開的書會放進這個資料夾</span>';
+    const ren=document.createElement('button'); ren.type='button'; ren.className='btn'; ren.textContent='✏️ 改名';
+    ren.onclick=async()=>{
+      const n=askFolderName('把「'+cur+'」改名為：',cur); if(!n||n===cur)return;
+      const list=shelfFolders(); if(list.includes(n)&&!confirm('「'+n+'」已經存在，要把兩個資料夾合併嗎？'))return;
+      setShelfFolders(list.map(x=>x===cur?n:x));
+      for(const b of books) if(b.folder===cur){ try{ const r=await libGet(b.id); if(r){ r.folder=n; await libPut(r); } }catch(e){} }
+      setShelfFolderCur(n); renderShelf();
+    };
+    const del=document.createElement('button'); del.type='button'; del.className='btn'; del.textContent='🗑 刪除資料夾';
+    del.onclick=async()=>{
+      if(!confirm('要刪除資料夾「'+cur+'」嗎？\n裡面的書不會被刪除，會回到「未分類」。'))return;
+      setShelfFolders(shelfFolders().filter(x=>x!==cur));
+      for(const b of books) if(b.folder===cur){ try{ const r=await libGet(b.id); if(r){ r.folder=''; await libPut(r); } }catch(e){} }
+      setShelfFolderCur(SHELF_ALL); renderShelf(); toast('已刪除資料夾（書都還在）');
+    };
+    tools.appendChild(ren); tools.appendChild(del);
+  }else{ tools.style.display='none'; tools.innerHTML=''; }
+}
 async function renderShelf(){
   const shelf=$('shelf'),grid=$('shelfGrid'),dropZone=$('drop'),continueCard=$('continueCard');
   let books=[]; try{books=await libAll()||[];}catch(e){}
+  closeShelfMenu();
   if(!books.length){shelf.style.display='none';dropZone.style.display='';continueCard.style.display='none';syncElderUi();return;}
   dropZone.style.display='none';
   books.sort((a,b)=>(b.lastOpened||0)-(a.lastOpened||0));
   for(const b of books)b.pages=Number(lsGet('pagecount_'+b.id,''))||b.pages;
   const recent=books[0],recentPage=parseInt(lsGet(recent.id,'1'))||1;
-  $('continueTitle').textContent=(recent.name||'上次閱讀的書').replace(/\.(pdf|docx|epub)$/i,'');
+  $('continueTitle').textContent=(recent.name||'上次閱讀的書').replace(/\.(pdf|docx|epub|pptx)$/i,'');
   $('continueMeta').textContent='從第 '+recentPage+' 頁繼續'+(recent.pages?' · 共 '+recent.pages+' 頁':'');
   $('continueBtn').onclick=()=>openFromLibrary(recent.id);
   continueCard.style.display='block';
   shelf.style.display='block'; grid.innerHTML='';
-  for(const b of books){
+  // 資料夾：舊資料裡出現、但清單沒有的資料夾名稱，補回清單
+  let folders=shelfFolders();
+  const extra=[...new Set(books.map(b=>b.folder).filter(f=>f&&!folders.includes(f)))];
+  if(extra.length){ folders=folders.concat(extra); setShelfFolders(folders); }
+  if(shelfFolderCur!==SHELF_ALL&&(shelfFolderCur===SHELF_NONE?!folders.length:!folders.includes(shelfFolderCur))) setShelfFolderCur(SHELF_ALL);
+  renderFolderBar(books,folders);
+  const shown=books.filter(b=>shelfFolderCur===SHELF_ALL?true:shelfFolderCur===SHELF_NONE?(!b.folder||!folders.includes(b.folder)):b.folder===shelfFolderCur);
+  if(!shown.length){
+    const e=document.createElement('div'); e.className='shelf-empty-folder';
+    e.innerHTML=shelfFolderCur===SHELF_NONE?'所有的書都已經分類好了 👍'
+      :'這個資料夾還是空的。<br>在「📚 全部」裡按書卡右上角的 <b>⋯</b> →「放進資料夾」，<br>或選著這個資料夾時直接開新檔案／網址，就會放進來。';
+    grid.appendChild(e);
+  }
+  const canDrag=window.matchMedia&&window.matchMedia('(hover:hover) and (pointer:fine)').matches;
+  for(const b of shown){
     const last=parseInt(lsGet(b.id,'1'))||1;
     const pct=b.pages?Math.min(100,Math.round(last/b.pages*100)):0;
     const card=document.createElement('div'); card.className='bookcard';
     const badge = b.scanned ? (b.ocrComplete
         ? '<span class="btag done" title="整本已完成文字辨識">✅ 已辨識</span>'
         : '<span class="btag" title="這是掃描版，還沒有可朗讀／搜尋的文字">🔍 未辨識</span>')
-      : '';
+      : (b.src?'<span class="btag" title="'+escHtml(b.src)+'">🔗 網址</span>':'');
     card.innerHTML=
       badge+
       '<div class="cov">'+(b.cover?'<img src="'+b.cover+'" alt="">':'📕')+'</div>'+
       '<div class="bn" title="'+escHtml(b.name)+'">'+escHtml(b.name)+'</div>'+
       '<div class="bp"><i style="width:'+pct+'%"></i></div>'+
       '<div class="bm">'+last+' / '+(b.pages||'?')+' 頁 · '+fmtMB(b.size||0)+'</div>'+
-      '<button class="bdel" title="從書櫃移除">🗑</button>';
-    card.onclick=e=>{if(e.target.closest('.bdel'))return;openFromLibrary(b.id);};
-    card.querySelector('.bdel').onclick=async e=>{
-      e.stopPropagation();
-      if(!confirm('要從書櫃移除「'+b.name+'」嗎？\n（閱讀進度與筆記標記會保留，重新匯入同一個檔案就會接回來）'))return;
-      try{await libDel(b.id);}catch(_){}
-      renderShelf(); updateUsage(); toast('已從書櫃移除');
-    };
+      (shelfFolderCur===SHELF_ALL&&b.folder&&folders.includes(b.folder)?'<div class="bfolder">📁 '+escHtml(b.folder)+'</div>':'')+
+      '<button class="bmore" type="button" title="更多：放進資料夾、下載、移除" aria-label="更多動作">⋯</button>';
+    card.onclick=e=>{if(e.target.closest('.bmore'))return;openFromLibrary(b.id);};
+    card.querySelector('.bmore').onclick=e=>{ e.stopPropagation(); openShelfMenu(e.currentTarget,bookMenuItems(b)); };
+    card.addEventListener('contextmenu',e=>{ e.preventDefault(); openShelfMenu(card.querySelector('.bmore'),bookMenuItems(b)); });
+    if(canDrag){
+      card.draggable=true;
+      card.addEventListener('dragstart',e=>{ try{ e.dataTransfer.setData('text/x-shelf-book',b.id); e.dataTransfer.effectAllowed='move'; }catch(_){} card.classList.add('dragging'); });
+      card.addEventListener('dragend',()=>card.classList.remove('dragging'));
+    }
     grid.appendChild(card);
   }
 }
@@ -4807,6 +4977,6 @@ syncElderUi();
 syncControls();
 </script>
 <!-- 增強外掛（PWA 圖示＋朗讀完整單字高亮）；改版時保留這一行即可，邏輯都在外部檔案 -->
-<script src="reader-enhance.js?v=2026.12.03.1"></script>
+<script src="reader-enhance.js?v=2026.12.03.2"></script>
 </body>
 </html>

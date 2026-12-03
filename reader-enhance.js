@@ -9,6 +9,9 @@
  *     b. 修正 pdf.js 把一個字拆成多塊（如 inclusive → 「i」＋「nclusive」）造成開頭字母漏標的問題：
  *        依「實際渲染幾何」把相鄰、緊貼、無空白、跨不同文字節點的碎片重新合併成一個完整單字
  *        （用實際畫面座標比 pdf.js 回報的字寬更準，而字寬回報不準正是原本會漏字的主因）
+ *  …（3～21 見各段說明）
+ * 22) 用網址開啟論文／文章（arXiv、DOI、ERIC、PDF 連結、網頁文字版→EPUB）
+ * 23) 整頁翻譯側邊面板　24) 手機選單加「用網址開啟」「整頁翻譯」
  */
 (function(){
   'use strict';
@@ -1203,4 +1206,591 @@
   window.findPageForChapter=findPageForChapter;
   window.__summaryGoToPage=goToPage;
   window.wireChapterJumps=wireChapterJumps;
+
+  /* ---------- 22) 用網址開啟：論文（arXiv／DOI／ERIC）、PDF 連結、一般網頁 ----------
+   * 瀏覽器只能直接下載「允許跨網站讀取」的檔案（arXiv 可以，多數期刊網站不行）。所以依序嘗試：
+   *   1. 直接下載原始 PDF／EPUB／DOCX（保留原版排版與圖表）
+   *   2. DOI → 用 OpenAlex 找開放取用的 PDF；PubMed Central 的論文改用 Europe PMC 的全文（有章節結構）
+   *   3. 都不行時，透過 Jina Reader（r.jina.ai）取得「文字版」，轉成 EPUB 放進書庫（不含圖表）
+   * 開啟後跟一般檔案一樣：存進書庫（記住原始網址）、可朗讀、翻譯、劃記；勾選「同時下載」會另存到裝置。 */
+  (function(){
+    if(typeof window.openAnyFile!=='function') return;
+    const JINA='https://r.jina.ai/';
+    const el=id=>document.getElementById(id);
+    const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const say=m=>{ try{ toast(m); }catch(e){} };
+
+    async function get(url,ms,as){
+      const c=new AbortController(), t=setTimeout(()=>c.abort(),ms||30000);
+      try{
+        const r=await fetch(url,{signal:c.signal,redirect:'follow',credentials:'omit'});
+        if(!r.ok) throw new Error('HTTP '+r.status);
+        if(as==='json') return await r.json();
+        if(as==='text') return await r.text();
+        return {buf:await r.arrayBuffer(),type:(r.headers.get('content-type')||'').toLowerCase(),url:r.url||url};
+      }finally{ clearTimeout(t); }
+    }
+
+    /* ---- 判斷使用者貼的是什麼 ---- */
+    function parseInput(raw){
+      let s=String(raw||'').trim().replace(/^<|>$/g,'');
+      if(!s) return null;
+      let m=s.match(/arxiv\.org\/(?:abs|pdf|html)\/([a-z\-]+(?:\.[a-z]{2})?\/\d{7}|\d{4}\.\d{4,5})(v\d+)?/i)
+          ||s.match(/^(?:arxiv:\s*)?(\d{4}\.\d{4,5})(v\d+)?$/i);
+      if(m) return {kind:'arxiv',id:m[1]+(m[2]||'')};
+      m=s.match(/^(?:https?:\/\/)?(?:www\.)?(?:files\.)?eric\.ed\.gov\/.*?\b(E[JD]\d{6,7})\b/i)||s.match(/^(E[JD]\d{6,7})$/i);
+      if(m) return {kind:'eric',id:m[1].toUpperCase()};
+      const doiIn=t=>{ const d=decodeURIComponent(t).match(/\b(10\.\d{4,9}\/[^\s"<>?#]+)/); return d?d[1].replace(/[.,;:)\]]+$/,''):''; };
+      if(/^(?:doi:\s*)?10\.\d{4,9}\//i.test(s)||/^(?:https?:\/\/)?(?:dx\.)?doi\.org\//i.test(s)) { const d=doiIn(s); if(d) return {kind:'doi',doi:d}; }
+      if(!/^https?:\/\//i.test(s)){
+        if(/^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(s)&&!/\s/.test(s)) s='https://'+s; else return null;
+      }
+      try{ new URL(s); }catch(e){ return null; }
+      return {kind:'url',url:s,doi:doiIn(s)};
+    }
+
+    /* ---- 小工具 ---- */
+    function decodeEnt(t){ if(!/&[#a-z0-9]+;/i.test(t||''))return t||''; const d=document.createElement('textarea'); d.innerHTML=t; return d.value; }
+    async function doiLanding(doi){     // DOI → 出版社網頁（doi.org 本身擋自動讀取，所以先問出真正的網址）
+      try{ const j=await get('https://doi.org/api/handles/'+encodeURI(doi),15000,'json'); const v=(j.values||[]).find(x=>x.type==='URL'); return v&&v.data&&v.data.value||''; }catch(e){ return ''; }
+    }
+    function safeName(t){
+      t=String(decodeEnt(t)||'').replace(/[\\/:*?"<>|\u0000-\u001f]+/g,' ').replace(/\s+/g,' ').trim();
+      if(t.length>100){ t=t.slice(0,100); const sp=t.lastIndexOf(' '); if(sp>60) t=t.slice(0,sp); t+='…'; }
+      return t||'網路文章';
+    }
+    function sniff(buf,type,url){
+      const b=new Uint8Array(buf.slice(0,8)), head=String.fromCharCode(...b);
+      if(head.startsWith('%PDF')) return 'pdf';
+      if(head.startsWith('PK')){
+        if(/\.docx(\?|$)/i.test(url)||/wordprocessingml/.test(type)) return 'docx';
+        if(/\.pptx(\?|$)/i.test(url)||/presentationml/.test(type)) return 'pptx';
+        return 'epub';
+      }
+      return '';
+    }
+    async function tryFile(url){        // 直接下載；網站不允許跨站讀取時回傳 null
+      try{
+        const r=await get(url,45000);
+        const ext=sniff(r.buf,r.type,r.url);
+        return ext?{buf:r.buf,ext}:null;
+      }catch(e){ return null; }
+    }
+    async function openAlex(doi){
+      try{ return await get('https://api.openalex.org/works/doi:'+encodeURI(doi),20000,'json'); }catch(e){ return null; }
+    }
+    function metaFromOA(w){
+      if(!w) return {};
+      const authors=(w.authorships||[]).map(a=>a&&a.author&&a.author.display_name).filter(Boolean);
+      const locs=[w.best_oa_location].concat(w.locations||[]).filter(Boolean);
+      let pdfs=[...new Set(locs.map(l=>l.pdf_url).filter(Boolean))];
+      locs.forEach(l=>{ const m=String(l.landing_page_url||'').match(/arxiv\.org\/abs\/([^?#\s]+)/i); if(m) pdfs.unshift('https://arxiv.org/pdf/'+m[1]); });
+      pdfs=[...new Set(pdfs)].sort((a,b)=>(/arxiv\.org/i.test(b)?1:0)-(/arxiv\.org/i.test(a)?1:0));
+      const pm=String((w.ids&&w.ids.pmcid)||'').match(/PMC\d+/i);
+      return {title:decodeEnt(w.title||w.display_name||''),authors,year:w.publication_year||'',pdfs,pmcid:pm?pm[0].toUpperCase():'',
+        isOA:!!(w.open_access&&w.open_access.is_oa),oaUrl:(w.open_access&&w.open_access.oa_url)||'',venue:(w.primary_location&&w.primary_location.source&&w.primary_location.source.display_name)||''};
+    }
+
+    /* ---- 文字版：Markdown（Jina）→ 段落 ---- */
+    const TOP_HEADS=/^(abstract|introduction|background|literature review|related work|method(s|ology)?|materials and methods|results?|findings|discussion|conclusions?|limitations|implications|references|bibliography|acknowledge?ments?|appendix(\s+[a-z0-9]+)?|摘要|前言|緒論|研究方法|結果|討論|結論|參考文獻)$/i;
+    function inlineMd(t){
+      return t.replace(/!\[[^\]]*\]\([^)]*\)/g,'')
+              .replace(/\[([^\]]*)\]\((?:[^()]|\([^)]*\))*\)/g,'$1')
+              .replace(/<[^>]+>/g,'')
+              .replace(/(\*\*|__)(.+?)\1/g,'$2').replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g,'$1$2')
+              .replace(/`([^`]+)`/g,'$1').replace(/\\([\\`*_{}\[\]()#+\-.!|>])/g,'$1')
+              .replace(/[]/g,'').replace(/\s+/g,' ').trim();
+    }
+    function mdToBlocks(md){
+      const lines=md.replace(/\r/g,'').split('\n');
+      // 掃描 PDF 每頁重複的頁首頁尾（同一行出現 3 次以上）
+      const freq=new Map(); lines.forEach(l=>{ const k=l.trim(); if(k&&k.length<140) freq.set(k,(freq.get(k)||0)+1); });
+      const junk=[...freq].filter(([k,n])=>n>=3&&!/^#|^[-*|>]/.test(k)&&k.length>12).map(([k])=>k);
+      const out=[]; let para=[];
+      const flush=()=>{ if(para.length){ const t=inlineMd(para.join(' ')); if(t&&t.length>1) out.push(classify(t)); para=[]; } };
+      function classify(t){
+        if(t.length<110&&!/[.。,;:]$/.test(t)){
+          const n=t.match(/^((?:\d+\.)*\d+)\.?\s+\S/);
+          if(n&&/[A-Za-z一-鿿]/.test(t.slice(n[0].length-1))&&!/^\d+\.\d+\s*%/.test(t)) return {t:n[1].includes('.')?'h3':'h2',x:t};
+          if(/^[IVX]{1,4}\.\s+[A-Z]/.test(t)||TOP_HEADS.test(t)) return {t:'h2',x:t};
+        }
+        return {t:'p',x:t};
+      }
+      for(let raw of lines){
+        let l=raw;
+        junk.forEach(j=>{ if(l.includes(j)) l=l.split(j).join(' '); });
+        const tl=l.trim();
+        if(!tl){ flush(); continue; }
+        if(/^>\s*\d{1,4}\s*$/.test(tl)||/^\d{1,4}$/.test(tl)) { flush(); continue; }   // 頁碼
+        if(/^\|?\s*:?-{3,}/.test(tl)) continue;                                          // 表格分隔線
+        let m=tl.match(/^(#{1,6})\s+(.*)$/);
+        if(m){ flush(); const x=inlineMd(m[2]); if(x) out.push({t:m[1].length<=1?'h1':m[1].length===2?'h2':'h3',x}); continue; }
+        if(/^[-*_]{3,}$/.test(tl)) { flush(); continue; }
+        if(/^!\[[^\]]*\]\([^)]*\)$/.test(tl)) { flush(); continue; }                     // 圖片
+        m=tl.match(/^(?:[*+\-•●]|\d{1,3}[.)])\s+(.*)$/);
+        if(m){
+          flush();
+          if(/^\[[^\]]*\]\([^)]*\)\s*$/.test(m[1].trim())) continue;                     // 只有連結的清單＝網站選單
+          const x=inlineMd(m[1]); if(x) out.push({t:'li',x}); continue;
+        }
+        if(tl.startsWith('|')){ flush(); const x=inlineMd(tl.split('|').map(c=>c.trim()).filter(Boolean).join('　|　')); if(x) out.push({t:'p',x}); continue; }
+        if(tl.startsWith('>')){ flush(); const x=inlineMd(tl.replace(/^>\s?/,'')); if(x) out.push({t:'quote',x}); continue; }
+        para.push(tl);
+      }
+      flush();
+      return out.filter(b=>!(b.t==='p'&&b.x.length<=2));
+    }
+    function parseJina(txt){
+      const head=txt.split(/\nMarkdown Content:\n/);
+      const meta=head.length>1?head[0]:'', body=head.length>1?head.slice(1).join('\nMarkdown Content:\n'):txt;
+      const title=((meta.match(/^Title:\s*(.*)$/m)||[])[1]||'').trim();
+      return {title,blocks:mdToBlocks(body)};
+    }
+
+    /* ---- Europe PMC（PubMed Central 全文 XML）→ 段落 ---- */
+    function jatsToBlocks(xml){
+      const d=new DOMParser().parseFromString(xml,'application/xml');
+      if(d.getElementsByTagName('parsererror').length) return null;
+      const tx=e=>(e&&e.textContent||'').replace(/\s+/g,' ').trim();
+      const kids=(e,n)=>[...(e?e.children:[])].filter(c=>c.localName===n);
+      const out=[];
+      function walk(el,depth){
+        for(const c of [...el.children]){
+          const n=c.localName;
+          if(n==='sec'){ const tt=kids(c,'title')[0]; if(tt&&tx(tt)) out.push({t:depth<=1?'h2':'h3',x:tx(tt)}); walk(c,depth+1); }
+          else if(n==='p') { const x=tx(c); if(x) out.push({t:'p',x}); }
+          else if(n==='list') [...c.getElementsByTagName('list-item')].forEach(li=>{ const x=tx(li); if(x) out.push({t:'li',x}); });
+          else if(n==='fig'||n==='table-wrap'){ const x=(tx(kids(c,'label')[0])+' '+tx(kids(c,'caption')[0])).trim(); if(x) out.push({t:'quote',x}); }
+          else if(n==='disp-quote'||n==='boxed-text') { const x=tx(c); if(x) out.push({t:'quote',x}); }
+        }
+      }
+      const am=d.getElementsByTagName('article-meta')[0];
+      const title=tx(am&&am.getElementsByTagName('article-title')[0]);
+      const abs=am&&am.getElementsByTagName('abstract')[0];
+      if(abs){ out.push({t:'h2',x:'Abstract'}); if(abs.getElementsByTagName('sec').length) walk(abs,2); else [...abs.getElementsByTagName('p')].forEach(p=>out.push({t:'p',x:tx(p)})); }
+      const body=d.getElementsByTagName('body')[0]; if(body) walk(body,1);
+      const refs=[...d.getElementsByTagName('ref')];
+      if(refs.length){ out.push({t:'h2',x:'References'}); refs.forEach(r=>{ const x=tx(r); if(x) out.push({t:'li',x}); }); }
+      return out.length>3?{title,blocks:out}:null;
+    }
+
+    /* ---- 段落 → EPUB 檔（沿用閱讀器原本的 EPUB 流程：分頁、目錄、朗讀、書庫都通） ---- */
+    async function buildEpub(title,metaLines,blocks){
+      if(!window.JSZip) throw new Error('EPUB 引擎載入失敗，請確認已連上網路');
+      const X=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'');
+      const hasTitle=blocks.slice(0,6).some(b=>/^h[12]$/.test(b.t)&&b.x.toLowerCase()===String(title).toLowerCase());
+      let body='';
+      if(!hasTitle) body+='<h1>'+X(title)+'</h1>\n';
+      metaLines.filter(Boolean).forEach(m=>{ body+='<p class="meta">'+X(m)+'</p>\n'; });
+      let inList=false;
+      blocks.forEach(b=>{
+        if(b.t==='li'){ if(!inList){ body+='<ul>\n'; inList=true; } body+='<li>'+X(b.x)+'</li>\n'; return; }
+        if(inList){ body+='</ul>\n'; inList=false; }
+        const tag=b.t==='quote'?'blockquote':b.t;
+        body+='<'+tag+'>'+X(b.x)+'</'+tag+'>\n';
+      });
+      if(inList) body+='</ul>\n';
+      const lang=/[一-鿿]/.test(title)?'zh-Hant':'en';
+      const zip=new JSZip();
+      zip.file('mimetype','application/epub+zip',{compression:'STORE'});
+      zip.file('META-INF/container.xml','<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
+      zip.file('OEBPS/content.opf','<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">urn:flipreader:'+Date.now()+'</dc:identifier><dc:title>'+X(title)+'</dc:title><dc:language>'+lang+'</dc:language><meta property="dcterms:modified">'+new Date().toISOString().replace(/\.\d+Z$/,'Z')+'</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="text.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>');
+      zip.file('OEBPS/nav.xhtml','<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>'+X(title)+'</title></head><body><nav epub:type="toc"><ol><li><a href="text.xhtml">'+X(title)+'</a></li></ol></nav></body></html>');
+      zip.file('OEBPS/text.xhtml','<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" lang="'+lang+'"><head><title>'+X(title)+'</title></head><body>\n'+body+'</body></html>');
+      return await zip.generateAsync({type:'arraybuffer',mimeType:'application/epub+zip'});
+    }
+
+    /* ---- 主流程 ---- */
+    let runId=0;
+    async function resolveAndOpen(input,status){
+      const my=++runId, alive=()=>my===runId;
+      const p=parseInput(input);
+      if(!p) throw new Error('看不懂這個網址。請貼上完整網址（https://…）、DOI（10.xxxx/…）、arXiv 編號或 ERIC 編號（EJ／ED 開頭）。');
+      let meta={}, srcUrl=p.url||'';
+      const openBuf=async(buf,ext,name,via,suffix)=>{ if(!alive())return null; return {buf,ext,name:safeName(name)+(suffix||'')+'.'+ext,src:srcUrl,via}; };
+      const textVersion=async(url,why)=>{
+        status('正在取得「文字版」…'+(why?'（'+why+'）':'')+'　大約 5～30 秒');
+        let txt=null;
+        for(let k=0;k<2&&txt==null;k++){
+          try{ txt=await get(JINA+url,75000,'text'); }
+          catch(e){ if(/HTTP 4(0[0-4]|51)/.test(e&&e.message||'')) break; if(k===0){ status('文字版第一次沒抓到，再試一次…'); await new Promise(r=>setTimeout(r,1500)); } }
+          if(!alive()) return null;
+        }
+        if(txt==null) return null;
+        const j=parseJina(txt);
+        const words=j.blocks.reduce((n,b)=>n+b.x.length,0);
+        if(words<400) return null;
+        const title=meta.title||decodeEnt(j.title)||url;
+        const metaLines=[meta.authors&&meta.authors.length?meta.authors.slice(0,8).join(', ')+(meta.authors.length>8?' et al.':''):'',
+          [meta.venue,meta.year].filter(Boolean).join(' · '),'來源：'+url,
+          '（文字版：由網頁／PDF 擷取文字，不含圖表與公式排版；要看原版請到書庫按「⋯ → 打開原始網址」）'];
+        if(meta.notOA) metaLines.push('⚠ 這篇論文不是開放取用，這裡可能只有公開頁面（例如摘要）。');
+        const buf=await buildEpub(title,metaLines,j.blocks);
+        return openBuf(buf,'epub',title,'text','（文字版）');
+      };
+      const doiRoute=async(doi)=>{
+        status('正在查詢論文資料（OpenAlex）…');
+        meta=metaFromOA(await openAlex(doi)); if(!alive()) return null;
+        if(meta.title&&!meta.isOA) meta.notOA=true;
+        if(!srcUrl) srcUrl='https://doi.org/'+doi;
+        for(const u of (meta.pdfs||[]).slice(0,4)){
+          status('正在下載 PDF…（'+new URL(u).hostname+'）');
+          const f=await tryFile(u); if(!alive()) return null;
+          if(f&&f.ext==='pdf') return openBuf(f.buf,'pdf',meta.title||doi,'pdf');
+        }
+        if(meta.pmcid){
+          status('正在下載 PubMed Central 全文…');
+          try{ const xml=await get('https://www.ebi.ac.uk/europepmc/webservices/rest/'+meta.pmcid+'/fullTextXML',45000,'text');
+            const j=jatsToBlocks(xml);
+            if(j&&alive()){
+              const title=meta.title||j.title||doi;
+              const buf=await buildEpub(title,[meta.authors&&meta.authors.slice(0,8).join(', '),[meta.venue,meta.year].filter(Boolean).join(' · '),'來源：'+srcUrl,'（全文來自 Europe PMC，不含圖片）'],j.blocks);
+              return openBuf(buf,'epub',title,'pmc');
+            }
+          }catch(e){}
+        }
+        return null;
+      };
+
+      if(p.kind==='arxiv'){
+        srcUrl='https://arxiv.org/abs/'+p.id;
+        status('正在下載 arXiv 論文 PDF…');
+        const [f,w]=await Promise.all([tryFile('https://arxiv.org/pdf/'+p.id), /^\d{4}\./.test(p.id)?openAlex('10.48550/arXiv.'+p.id.replace(/v\d+$/,'')):Promise.resolve(null)]);
+        if(!alive()) return null;
+        meta=metaFromOA(w);
+        if(f) return openBuf(f.buf,f.ext,meta.title?meta.title+' (arXiv '+p.id+')':'arXiv '+p.id,'pdf');
+        return textVersion(srcUrl,'arXiv PDF 下載失敗');
+      }
+      if(p.kind==='eric'){
+        srcUrl='https://eric.ed.gov/?id='+p.id;
+        status('正在查詢 ERIC 論文資料…');
+        try{ const j=await get('https://api.ies.ed.gov/eric/?search=id:'+p.id+'&format=json&fields=title,author,publicationdateyear,source',20000,'json');
+          const d=j&&j.response&&j.response.docs&&j.response.docs[0];
+          if(d) meta={title:decodeEnt(d.title||''),authors:[].concat(d.author||[]),year:d.publicationdateyear||'',venue:d.source||''};
+        }catch(e){}
+        if(!alive()) return null;
+        const pdf='https://files.eric.ed.gov/fulltext/'+p.id+'.pdf';
+        const f=await tryFile(pdf); if(f) return openBuf(f.buf,f.ext,meta.title||p.id,'pdf');
+        return (await textVersion(pdf,'ERIC 不允許直接下載 PDF'))||(await textVersion(srcUrl));
+      }
+      if(p.kind==='doi'){
+        const r=await doiRoute(p.doi); if(r||!alive()) return r;
+        status('正在找出版社網頁…');
+        const land=await doiLanding(p.doi); if(!alive()) return null;
+        if(land) srcUrl=land;
+        const tries=[...new Set([meta.oaUrl,...(meta.pdfs||[]),land].filter(u=>u&&!/^https?:\/\/(dx\.)?doi\.org\//i.test(u)))].slice(0,3);
+        for(const u of tries){ const t=await textVersion(u,'出版社不允許直接下載'); if(t||!alive()) return t; }
+        return null;
+      }
+      // 一般網址
+      status('正在下載…');
+      const f=await tryFile(p.url); if(!alive()) return null;
+      if(f){ const nm=decodeURIComponent((new URL(p.url).pathname.split('/').pop()||'').replace(/\.(pdf|epub|docx|pptx)$/i,''))||new URL(p.url).hostname; return openBuf(f.buf,f.ext,nm,'pdf'); }
+      if(p.doi){ const r=await doiRoute(p.doi); if(r||!alive()) return r; }
+      return textVersion(p.url,'這個網站不允許直接下載');
+    }
+
+    /* ---- 對話框 ---- */
+    let modal=null;
+    function build(){
+      if(modal) return modal;
+      const st=document.createElement('style');
+      st.textContent=
+        '#urlModal .modal{width:520px}'+
+        '#urlModal .url-row{display:flex;gap:8px;margin-top:10px}'+
+        '#urlModal .url-row input{flex:1;height:44px;font-size:15px}'+
+        '#urlModal .url-ex{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;font-size:12px;color:var(--ink-dim);align-items:center}'+
+        '#urlModal .url-ex button{background:none;border:1px solid var(--bar-line);color:inherit;border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer}'+
+        '#urlModal .url-ex button:hover{border-color:var(--brass)}'+
+        '#urlModal .url-opt{display:flex!important;align-items:center;gap:8px;margin:14px 0 0!important;font-size:13px!important;cursor:pointer}'+
+        '#urlModal .url-opt input{width:auto;height:auto}'+
+        '#urlModal .url-status{margin-top:12px;font-size:13px;line-height:1.7;min-height:1.7em}'+
+        '#urlModal .url-status.err{color:#ff9b8f}'+
+        'body.theme-day #urlModal .url-status.err{color:#b42318}'+
+        '#urlModal .url-status .spin{display:inline-block;animation:urlspin 1s linear infinite;margin-right:6px}'+
+        '@keyframes urlspin{to{transform:rotate(360deg)}}'+
+        '#urlModal .url-tips{margin-top:10px;font-size:12px;color:var(--ink-dim);line-height:1.75}'+
+        '#urlModal .url-tips b{color:var(--ink)}';
+      document.head.appendChild(st);
+      modal=document.createElement('div'); modal.className='modal-bg'; modal.id='urlModal';
+      modal.innerHTML='<div class="modal" role="dialog" aria-labelledby="urlModalT">'
+        +'<h3 id="urlModalT">🔗 用網址開啟論文／文章</h3>'
+        +'<p>貼上網址就能在這裡閱讀、朗讀、翻譯，並自動存進書庫。</p>'
+        +'<div class="url-row"><input id="urlInput" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="貼上網址、DOI 或 arXiv 編號"></div>'
+        +'<div class="url-ex">例如：<button type="button" data-ex="https://arxiv.org/abs/1706.03762">arXiv 論文</button><button type="button" data-ex="10.3390/educsci13010021">DOI</button><button type="button" data-ex="EJ1172284">ERIC</button></div>'
+        +'<label class="url-opt"><input type="checkbox" id="urlDl"> 開啟後同時下載檔案到這台裝置</label>'
+        +'<div class="url-status" id="urlStatus" aria-live="polite"></div>'
+        +'<div class="url-tips">✅ <b>arXiv</b>、開放取用的 <b>DOI</b> 論文：下載原版 PDF（含圖表）。<br>📝 期刊網站、<b>ERIC</b>、一般網頁：會擋直接下載，改抓「文字版」（不含圖表，可朗讀翻譯）。<br>🔒 需要登入／付費的論文抓不到全文，請先在學校網路下載 PDF 再用「開啟檔案」。</div>'
+        +'<div class="actions"><button class="btn" id="urlCancel" type="button">取消</button><button class="btn primary" id="urlGo" type="button">開啟閱讀</button></div>'
+        +'</div>';
+      document.body.appendChild(modal);
+      const inp=el('urlInput'), dl=el('urlDl'), go=el('urlGo');
+      try{ dl.checked=localStorage.getItem('url_dl')==='1'; }catch(e){}
+      dl.onchange=()=>{ try{ localStorage.setItem('url_dl',dl.checked?'1':'0'); }catch(e){} };
+      modal.querySelectorAll('[data-ex]').forEach(b=>b.onclick=()=>{ inp.value=b.getAttribute('data-ex'); inp.focus(); });
+      const close=()=>{ runId++; modal.style.display='none'; go.disabled=false; };
+      el('urlCancel').onclick=close;
+      modal.addEventListener('click',e=>{ if(e.target===modal) close(); });
+      inp.addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); go.click(); } if(e.key==='Escape') close(); });
+      go.onclick=async()=>{
+        const v=inp.value.trim(), box=el('urlStatus');
+        if(!v){ box.className='url-status err'; box.textContent='請先貼上網址。'; inp.focus(); return; }
+        go.disabled=true;
+        const status=m=>{ box.className='url-status'; box.innerHTML='<span class="spin">⏳</span>'+esc(m); };
+        const mine=runId+1;
+        try{
+          const r=await resolveAndOpen(v,status);
+          if(mine!==runId) return;           // 中途按了取消
+          if(!r){
+            go.disabled=false; box.className='url-status err';
+            box.innerHTML='抓不到這個網址的內容（可能需要登入、付費，或網站擋住了自動讀取）。<br>'
+              +'<a href="'+esc(/^https?:/i.test(v)?v:(parseInput(v)&&parseInput(v).kind==='doi'?'https://doi.org/'+parseInput(v).doi:'#'))+'" target="_blank" rel="noopener">在新分頁打開原網頁</a>，下載 PDF 後再用「📂 開啟檔案」或直接拖進來。';
+            return;
+          }
+          box.className='url-status'; box.textContent='✅ 開啟中…';
+          const type={pdf:'application/pdf',epub:'application/epub+zip',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation'}[r.ext]||'';
+          const file=new File([r.buf],r.name,{type});
+          try{ file.__srcUrl=r.src; }catch(e){}
+          if(dl.checked){
+            const u=URL.createObjectURL(file), a=document.createElement('a'); a.href=u; a.download=r.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(u),30000);
+          }
+          modal.style.display='none'; go.disabled=false; box.textContent=''; inp.value='';
+          await window.openAnyFile(file);
+          say(r.via==='text'?'已開啟「文字版」📝（不含圖表）':'已開啟 📄'+(dl.checked?'，也已下載到裝置':''));
+        }catch(e){
+          if(mine!==runId) return;
+          go.disabled=false; box.className='url-status err'; box.textContent=(e&&e.message)||String(e);
+        }
+      };
+      return modal;
+    }
+    function openUrlDialog(){
+      build(); modal.style.display='flex';
+      const box=el('urlStatus'); if(!el('urlGo').disabled){ box.textContent=''; box.className='url-status'; }
+      setTimeout(()=>{ try{ el('urlInput').focus(); }catch(e){} },50);
+    }
+    window.openUrlDialog=openUrlDialog;
+    window.__urlImport={parseInput,mdToBlocks,parseJina,jatsToBlocks,buildEpub,resolveAndOpen};
+
+    function addButtons(){
+      const ob=el('openBtn');
+      if(ob&&!el('urlBtn')){
+        const b=document.createElement('button'); b.className='btn'; b.id='urlBtn'; b.type='button';
+        b.title='貼上論文或網頁網址來閱讀（arXiv、DOI、ERIC、PDF 連結）';
+        b.innerHTML='<span class="ico">🔗</span><span class="t">網址</span>'; b.onclick=openUrlDialog;
+        ob.insertAdjacentElement('afterend',b);
+      }
+      const ob2=el('openBtn2');
+      if(ob2&&!el('urlBtn2')){
+        const b=document.createElement('button'); b.className='btn'; b.id='urlBtn2'; b.type='button'; b.title='用網址開啟論文或文章';
+        b.innerHTML='<span class="ico">🔗</span><span class="t">輸入網址</span>'; b.onclick=openUrlDialog;
+        ob2.insertAdjacentElement('beforebegin',b);
+      }
+      const ob3=el('openBtnFirstRun');
+      if(ob3&&!el('urlBtnFirstRun')){
+        const b=document.createElement('button'); b.className='btn open'; b.id='urlBtnFirstRun'; b.type='button'; b.style.marginLeft='10px';
+        b.innerHTML='<span class="ico">🔗</span> 用網址開啟（論文、網頁）'; b.onclick=openUrlDialog;
+        ob3.insertAdjacentElement('afterend',b);
+      }
+    }
+    if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',addButtons); else addButtons();
+  })();
+
+  /* ---------- 23) 整頁翻譯：把目前這一頁（雙頁時兩頁）逐段翻成中文，原文／譯文對照 ----------
+   * 讀論文時不用一句一句選取：打開側邊的「本頁翻譯」，翻頁時會自動跟著換。
+   * PDF 依文字的行距判斷段落；EPUB／Word／網址文字版直接用原本的段落。翻譯來源沿用朗讀設定裡選的那一個。 */
+  (function(){
+    if(typeof window.getTranslation!=='function') return;
+    const el=id=>document.getElementById(id);
+    const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    let panel=null, shownKey='', gen=0, showSrc=true;
+    try{ showSrc=localStorage.getItem('pt_showsrc')!=='0'; }catch(e){}
+    const cjkRatio=t=>{ const m=t.match(/[㐀-鿿]/g); return m?m.length/t.replace(/\s/g,'').length:0; };
+
+    function splitLong(t,max){
+      if(t.length<=max) return [t];
+      const parts=t.match(/[^.!?。！？]+[.!?。！？]+["”’)\]]*\s*|[^.!?。！？]+$/g)||[t];
+      const out=[]; let cur='';
+      parts.forEach(s=>{ if((cur+s).length>max&&cur){ out.push(cur.trim()); cur=''; } cur+=s; });
+      if(cur.trim()) out.push(cur.trim());
+      return out.flatMap(x=>x.length>max*1.5?x.match(new RegExp('[\\s\\S]{1,'+max+'}','g')):[x]);
+    }
+    async function pdfParagraphs(idx){
+      const page=await pdfDoc.getPage(idx);
+      const tc=await page.getTextContent();
+      const lines=[]; let cur=null;
+      (tc.items||[]).forEach(it=>{
+        if(!it||typeof it.str!=='string') return;
+        const y=it.transform?it.transform[5]:0, x=it.transform?it.transform[4]:0, h=Math.abs(it.height||(it.transform?it.transform[3]:10))||10;
+        if(!cur||Math.abs(y-cur.y)>h*0.5){ cur={y,x,h,text:'',x2:x}; lines.push(cur); }
+        cur.text+=(cur.text&&!/\s$/.test(cur.text)&&it.str&&!/^\s/.test(it.str)&&(x-cur.x2)>h*0.15?' ':'')+it.str;
+        cur.x2=x+(it.width||0); cur.h=Math.max(cur.h,h);
+        if(it.hasEOL) cur=null;
+      });
+      const L=lines.map(l=>({...l,text:l.text.replace(/\s+/g,' ').trim()})).filter(l=>l.text);
+      if(!L.length) return [];
+      const gaps=[]; for(let i=1;i<L.length;i++){ const g=L[i-1].y-L[i].y; if(g>0) gaps.push(g); }
+      gaps.sort((a,b)=>a-b); const med=gaps.length?gaps[Math.floor(gaps.length/2)]:12;
+      const widths=L.map(l=>l.x2-l.x).sort((a,b)=>a-b), wmed=widths[Math.floor(widths.length*0.75)]||1;
+      const paras=[]; let p='';
+      L.forEach((l,i)=>{
+        const prev=L[i-1];
+        let brk=!prev;
+        if(prev){
+          const g=prev.y-l.y;
+          if(g<=0||g>med*1.45) brk=true;                                         // 空行／換欄
+          else if((prev.x2-prev.x)<wmed*0.7&&/[.!?:。！？：]["”’)]?$/.test(prev.text)) brk=true;   // 上一行是段落結尾的短行
+          else if(Math.abs(l.h-prev.h)>prev.h*0.35) brk=true;                    // 字級變了（標題）
+        }
+        if(brk&&p){ paras.push(p); p=''; }
+        p=p?(/-$/.test(p)&&/^[a-z]/.test(l.text)?p.slice(0,-1)+l.text:p+' '+l.text):l.text;
+      });
+      if(p) paras.push(p);
+      return paras.filter(t=>!/^\d{1,4}$/.test(t.trim()));
+    }
+    async function pageParagraphs(idx){
+      let paras=[];
+      try{
+        if(docType==='flow') paras=(flowPages[idx-1]||[]).filter(b=>b&&b.text&&b.text.trim()).map(b=>b.text.trim());
+        else if(pdfDoc) paras=await pdfParagraphs(idx);
+      }catch(e){ paras=[]; }
+      if(!paras.length){ try{ const t=await getPageText(idx); if(t&&t.trim()) paras=[t.trim()]; }catch(e){} }
+      // 太短的碎段落併進下一段，太長的切開（翻譯服務一次有長度上限）
+      const merged=[];
+      paras.forEach(t=>{ const last=merged[merged.length-1]; if(last&&last.length<40&&!/[.!?。！？:：]$/.test(last)&&t.length<600&&!/^(\d+(\.\d+)*\.?\s|[A-Z][A-Za-z ]{0,40}$)/.test(last)) merged[merged.length-1]=last+' '+t; else merged.push(t); });
+      return merged.flatMap(t=>splitLong(t,1200));
+    }
+    function pagesNow(){
+      let cp=1,tp=0,vm='single'; try{ cp=curPage; tp=totalPages; vm=viewMode; }catch(e){}
+      const out=[cp]; if(vm==='spread'&&tp>1&&cp+1<=tp) out.push(cp+1);
+      return out.filter(p=>p>=1&&p<=tp);
+    }
+    function build(){
+      if(panel) return panel;
+      const st=document.createElement('style');
+      st.textContent=
+        '#ptPanel{position:fixed;top:54px;bottom:56px;right:0;width:400px;max-width:92vw;background:#13161c;color:var(--ink);border-left:1px solid var(--bar-line);z-index:46;display:none;flex-direction:column;box-shadow:-8px 0 30px rgba(0,0,0,.4)}'+
+        '#ptPanel.open{display:flex}'+
+        '#ptPanel .pt-head{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--bar-line);flex-wrap:wrap}'+
+        '#ptPanel .pt-title{font-weight:700;font-size:14px;flex:1;min-width:120px}'+
+        '#ptPanel .pt-head .btn{height:32px;font-size:12px;padding:0 10px}'+
+        '#ptPanel .pt-x{background:none;border:none;color:var(--ink-dim);font-size:22px;cursor:pointer;line-height:1;padding:0 4px}'+
+        '#ptPanel .pt-body{overflow:auto;padding:10px 14px 24px;flex:1;user-select:text}'+
+        '#ptPanel .pt-pg{font-size:11px;color:var(--ink-dim);margin:14px 0 6px;letter-spacing:.5px}'+
+        '#ptPanel .pt-item{padding:10px 0;border-bottom:1px dashed var(--bar-line)}'+
+        '#ptPanel .pt-src{font-size:12.5px;line-height:1.6;color:var(--ink-dim);margin-bottom:6px}'+
+        '#ptPanel.nosrc .pt-src{display:none}'+
+        '#ptPanel .pt-zh{font-size:15px;line-height:1.8}'+
+        '#ptPanel .pt-zh.wait{color:var(--ink-dim);font-size:13px}'+
+        '#ptPanel .pt-zh .retry{margin-left:6px;background:none;border:1px solid var(--bar-line);color:inherit;border-radius:6px;font-size:12px;cursor:pointer;padding:1px 8px}'+
+        '#ptPanel .pt-empty{color:var(--ink-dim);font-size:13px;line-height:1.8;padding:20px 4px}'+
+        'body.theme-day #ptPanel{background:#fff;color:#101820;border-color:#c9d2db}'+
+        'body.theme-sepia #ptPanel{background:#3d3325;color:#fffaf0}'+
+        'body.elder-mode #ptPanel .pt-zh{font-size:19px}body.elder-mode #ptPanel .pt-src{font-size:15px}'+
+        '@media (min-width:761px){body.pt-open .stage{right:400px}body.pt-open .nav-arrow.right{right:6px}}'+
+        '@media (max-width:760px){#ptPanel{top:auto;left:0;right:0;bottom:0;width:auto;max-width:none;height:62vh;border-left:none;border-top:1px solid var(--bar-line);border-radius:16px 16px 0 0;box-shadow:0 -10px 30px rgba(0,0,0,.45);z-index:95}}';
+      document.head.appendChild(st);
+      panel=document.createElement('div'); panel.id='ptPanel'; panel.setAttribute('role','complementary'); panel.setAttribute('aria-label','本頁翻譯');
+      panel.innerHTML='<div class="pt-head"><span class="pt-title" id="ptTitle">🌐 本頁翻譯</span>'
+        +'<button class="btn" id="ptSrc" type="button" title="顯示或隱藏英文原文">對照原文</button>'
+        +'<button class="btn" id="ptCopy" type="button" title="複製本頁譯文">複製譯文</button>'
+        +'<button class="pt-x" id="ptClose" type="button" title="關閉" aria-label="關閉">×</button></div>'
+        +'<div class="pt-body" id="ptBody"></div>';
+      document.body.appendChild(panel);
+      panel.classList.toggle('nosrc',!showSrc);
+      el('ptSrc').classList.toggle('on',showSrc);
+      el('ptSrc').onclick=()=>{ showSrc=!showSrc; panel.classList.toggle('nosrc',!showSrc); el('ptSrc').classList.toggle('on',showSrc); try{ localStorage.setItem('pt_showsrc',showSrc?'1':'0'); }catch(e){} };
+      el('ptCopy').onclick=()=>{
+        const t=[...panel.querySelectorAll('.pt-zh:not(.wait)')].map(x=>x.textContent.replace(/重試$/,'').trim()).filter(Boolean).join('\n\n');
+        if(!t){ toast('譯文還沒好，請稍等'); return; }
+        try{ navigator.clipboard.writeText(t).then(()=>toast('已複製本頁譯文'),()=>toast('無法複製')); }catch(e){ toast('無法複製'); }
+      };
+      el('ptClose').onclick=closePanel;
+      setInterval(()=>{ if(panel.classList.contains('open')) refresh(false); },700);   // 翻頁時跟著換
+      return panel;
+    }
+    async function translateInto(div,text,myGen){
+      const t=await getTranslation(text).catch(()=>'');
+      if(myGen!==gen) return;
+      if(t){ div.className='pt-zh'; div.textContent=t; }
+      else{
+        div.className='pt-zh wait'; div.innerHTML='翻譯暫時無法使用<button class="retry" type="button">重試</button>';
+        div.querySelector('.retry').onclick=()=>{ div.textContent='翻譯中…'; translateInto(div,text,gen); };
+      }
+    }
+    async function refresh(force){
+      let loaded=false; try{ loaded=docLoaded(); }catch(e){}
+      const body=el('ptBody');
+      if(!loaded){ shownKey=''; body.innerHTML='<div class="pt-empty">先開啟一本書或一篇論文，這裡就會顯示目前頁面的中文翻譯。</div>'; el('ptTitle').textContent='🌐 本頁翻譯'; return; }
+      const pages=pagesNow(); let fk=''; try{ fk=fileKey; }catch(e){}
+      const key=fk+'|'+pages.join(',')+'|'+(docType==='flow'?flowPages.length:0);
+      if(!force&&key===shownKey) return;
+      shownKey=key; const my=++gen;
+      el('ptTitle').textContent='🌐 本頁翻譯　第 '+pages.join('–')+' 頁';
+      body.innerHTML='<div class="pt-empty">正在讀取本頁文字…</div>';
+      const groups=[];
+      for(const p of pages){ const paras=await pageParagraphs(p); if(my!==gen) return; groups.push({p,paras}); }
+      body.innerHTML=''; body.scrollTop=0;
+      if(!groups.some(g=>g.paras.length)){
+        let scanned=false; try{ scanned=isScannedPdf; }catch(e){}
+        body.innerHTML='<div class="pt-empty">'+(scanned?'這一頁是掃描圖片，還沒有文字。請先按上方「🔍 辨識文字」，辨識完就能翻譯。':'這一頁沒有文字。')+'</div>';
+        return;
+      }
+      const jobs=[];
+      groups.forEach(g=>{
+        if(groups.length>1){ const h=document.createElement('div'); h.className='pt-pg'; h.textContent='— 第 '+g.p+' 頁 —'; body.appendChild(h); }
+        g.paras.forEach(t=>{
+          const item=document.createElement('div'); item.className='pt-item';
+          const src=document.createElement('div'); src.className='pt-src'; src.textContent=t;
+          const zh=document.createElement('div');
+          item.appendChild(src); item.appendChild(zh); body.appendChild(item);
+          if(cjkRatio(t)>0.3){ zh.className='pt-zh'; zh.textContent=t; src.style.display='none'; return; }   // 原文已是中文
+          zh.className='pt-zh wait'; zh.textContent='翻譯中…';
+          jobs.push(()=>translateInto(zh,t,my));
+        });
+      });
+      // 同時最多送 2 段，避免免費翻譯服務限流
+      let i=0; const worker=async()=>{ while(i<jobs.length&&my===gen){ const j=jobs[i++]; await j(); } };
+      worker(); worker();
+    }
+    const relayout=()=>{ try{ window.dispatchEvent(new Event('resize')); }catch(e){} };   // 電腦版：書頁讓出右側空間，不被面板蓋住
+    function openPanel(){ build(); panel.classList.add('open'); document.body.classList.add('pt-open'); relayout(); refresh(true); syncBtn(); }
+    function closePanel(){ if(panel) panel.classList.remove('open'); const was=document.body.classList.contains('pt-open'); document.body.classList.remove('pt-open'); if(was) relayout(); gen++; syncBtn(); }
+    function togglePanel(){ if(panel&&panel.classList.contains('open')) closePanel(); else openPanel(); }
+    function syncBtn(){ const b=el('pageTransBtn'); if(b){ const on=!!(panel&&panel.classList.contains('open')); b.classList.toggle('on',on); b.setAttribute('aria-pressed',on?'true':'false'); } }
+    window.togglePageTranslate=togglePanel;
+    window.__pageTranslate={pageParagraphs,splitLong,open:openPanel,close:closePanel};
+
+    function addButton(){
+      const after=el('exportBtn');
+      if(after&&!el('pageTransBtn')){
+        const b=document.createElement('button'); b.className='btn'; b.id='pageTransBtn'; b.type='button';
+        b.title='整頁翻譯：把目前頁面逐段翻成中文，翻頁會自動跟著換'; b.setAttribute('aria-pressed','false');
+        b.innerHTML='<span class="ico">🌐</span><span class="t">整頁翻譯</span>'; b.onclick=togglePanel;
+        b.disabled=after.disabled;
+        after.insertAdjacentElement('beforebegin',b);
+        try{ new MutationObserver(()=>{ b.disabled=after.disabled; }).observe(after,{attributes:true,attributeFilter:['disabled']}); }catch(e){}
+      }
+    }
+    if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',addButton); else addButton();
+  })();
+
+  /* ---------- 24) 手機選單：加「開網址」「整頁翻譯」 ---------- */
+  (function(){
+    function mount(){
+      const grid=document.getElementById('mExtraGrid'); if(!grid||document.getElementById('mUrlTile')) return;
+      const a=document.createElement('button'); a.className='m-tile'; a.id='mUrlTile'; a.type='button'; a.innerHTML='<span class="em">🔗</span>用網址開啟';
+      const b=document.createElement('button'); b.className='m-tile'; b.id='mPageTransTile'; b.type='button'; b.innerHTML='<span class="em">🌐</span>整頁翻譯';
+      const closeSheet=()=>{ const bg=document.getElementById('mSheetBg'); if(bg) bg.click(); };
+      a.onclick=()=>{ closeSheet(); if(window.openUrlDialog) window.openUrlDialog(); };
+      b.onclick=()=>{ closeSheet(); if(window.togglePageTranslate) window.togglePageTranslate(); };
+      grid.appendChild(a); grid.appendChild(b);
+    }
+    function init(){
+      if(!document.body.classList.contains('m-ui')) return;
+      const mb=document.getElementById('mSheetBody'); if(!mb) return;
+      try{ new MutationObserver(()=>setTimeout(mount,0)).observe(mb,{childList:true}); }catch(e){}
+    }
+    if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',init); else init();
+  })();
 })();
