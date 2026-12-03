@@ -88,5 +88,16 @@ const {pathToFileURL}=require('node:url');
       return {inFolder,chips,total:all.length,after:document.querySelectorAll('#shelfGrid .bookcard').length};});
     assert.equal(folders.inFolder,1);assert.ok(folders.chips.some(c=>c.startsWith('📁 論文 1')));assert.equal(folders.after,folders.total);
     assert.deepEqual(errors,[]);console.log('PASS shelf folders filter books and keep them when the folder is removed');
+    // 摘要小幫手：容錯解析 AI 回覆（圍欄、前後文字、結尾逗號）、論文格式顯示、下載後可原樣匯回
+    const paper=await page.evaluate(()=>{
+      const reply='以下是摘要\n```json\n{"type":"paper","title":"Test Paper","authors":["A. B."],"year":"2024","one_sentence":"一句話","research_questions":["RQ1"],"method":{"participants":"30 位學生"},"key_findings":["發現一",],"quotable":[{"quote":"Exact words.","page":2}],"sections":[{"title":"Method","title_zh":"方法","key_points":["重點"]}],}\n```\n謝謝';
+      const j=__summaryHelper.parseReply(reply);__summaryHelper.importSummaryObject(j,'test');
+      const html=document.getElementById('summaryPanel').innerText;const saved=JSON.parse(JSON.stringify(curSummary));
+      curSummary=normalizeSummary(saved);renderSummaryPanel();const again=document.getElementById('summaryPanel').innerText;
+      const prompt=__summaryHelper.buildPrompt('paper',{text:'[第 1 頁]\nHello',isPdf:true});
+      return {type:saved.type,hasRQ:html.includes('研究問題')&&html.includes('RQ1'),hasQuote:html.includes('Exact words.'),chips:document.querySelectorAll('#summaryPanel .sum-chip[data-chap]').length,same:html===again,prompt:prompt.includes('"quotable"')&&prompt.endsWith('Hello'),gen:typeof generateSummaryAI==='function'&&generateSummaryAI===openSummaryHelper};});
+    assert.deepEqual(paper,{type:'paper',hasRQ:true,hasQuote:true,chips:2,same:true,prompt:true,gen:true});
+    await page.evaluate(()=>{lsRemove(summaryKey());curSummary=null;});
+    assert.deepEqual(errors,[]);console.log('PASS summary helper parses AI replies and renders paper summaries');
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -12,6 +12,7 @@
  *  …（3～21 見各段說明）
  * 22) 用網址開啟論文／文章（arXiv、DOI、ERIC、PDF 連結、網頁文字版→EPUB）
  * 23) 整頁翻譯側邊面板　24) 手機選單加「用網址開啟」「整頁翻譯」
+ * 25) 摘要小幫手（免金鑰：複製給 AI → 貼回匯入）＋論文摘要格式＋下載摘要
  */
 (function(){
   'use strict';
@@ -1792,5 +1793,340 @@
       try{ new MutationObserver(()=>setTimeout(mount,0)).observe(mb,{childList:true}); }catch(e){}
     }
     if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',init); else init();
+  })();
+
+  /* ---------- 25) 摘要小幫手：免金鑰「複製 → 貼給 AI → 貼回來匯入」＋論文專用摘要格式 ----------
+   * 1. 「✨ 用 AI 做摘要」打開小幫手：自動擷取全文（PDF 標上頁碼），連同寫好的提示詞一鍵複製，
+   *    貼到 Claude／ChatGPT／Gemini；AI 回覆的 JSON 貼回來就匯入。全文太長可下載成 .txt 上傳。
+   *    有填 Gemini 金鑰的話，也可以在小幫手裡一鍵自動完成。
+   * 2. 論文格式：一句話總結、書目與 APA 引用、研究背景、研究問題、方法、主要發現、限制、教學啟示、
+   *    關鍵名詞、可引用的原文句子（附頁碼）、各段重點（可跳到全文）。書籍仍用原本的章節格式。
+   * 3. 摘要可下載成 .json 保存或分享，重新匯入格式不變。 */
+  (function(){
+    if(typeof window.normalizeSummary!=='function'||typeof window.renderSummaryPanel!=='function') return;
+    const G=(fn,d)=>{ try{ return fn(); }catch(e){ return d; } };
+    const el=id=>document.getElementById(id);
+    const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const arr=v=>Array.isArray(v)?v.filter(x=>x!=null&&String(typeof x==='object'?JSON.stringify(x):x).trim()):(v&&typeof v==='string'&&v.trim()?[v]:[]);
+    const say=m=>{ try{ toast(m); }catch(e){} };
+
+    /* ---- 格式：擴充 normalizeSummary（論文欄位、章節頁碼；並能讀回自己下載的摘要檔） ---- */
+    const origNorm=window.normalizeSummary;
+    window.normalizeSummary=function(j){
+      j=j&&typeof j==='object'?j:{};
+      const s=origNorm.call(this,j);
+      if(!s.thesis) s.thesis=j.thesis||j.one_sentence||j.one_sentence_summary||j.tldr||'';
+      if((!s.concepts||!s.concepts.length)){
+        const src=Array.isArray(j.concepts)?j.concepts:(j.key_terms||(j.paper&&j.paper.key_terms));
+        if(Array.isArray(src)) s.concepts=src.map(c=>typeof c==='string'?{term:c,def:''}:{term:c.term||c.name||'',def:c.def||c.definition||''});
+        else if(src&&typeof src==='object') s.concepts=Object.entries(src).map(([k,v])=>({term:k,def:String(v)}));
+      }
+      const isPdf=G(()=>docType==='pdf',false), tp=G(()=>totalPages,0);
+      const pageOf=o=>{ const n=parseInt(o&&(o.page||o.start_page),10); return isPdf&&n>=1&&(!tp||n<=tp)?n:undefined; };
+      if(Array.isArray(j.chapters)&&s.chapters) s.chapters.forEach((c,i)=>{ const pg=pageOf(j.chapters[i]); if(pg) c.page=pg; });
+      if(Array.isArray(j.sections)&&j.sections.length&&!(s.chapters&&s.chapters.length)){
+        s.chapters=j.sections.map(c=>{ c=c||{}; const zh=c.title_zh||'', en=c.title_en||c.title||'';
+          return {number:c.number, title:zh||en, title_en:zh&&en&&zh!==en?en:'',
+            purpose:c.purpose||c.summary||c.central_purpose||'', points:arr(c.key_points||c.points), terms:arr(c.key_terms||c.terms), page:pageOf(c)}; });
+      }
+      const P=(j.paper&&typeof j.paper==='object')?j.paper:j;
+      const isPaper=j.type==='paper'||!!j.paper||!!(P.research_questions||P.key_findings||P.method||P.implications);
+      if(isPaper){
+        s.type='paper';
+        s.paper={
+          title_zh:P.title_zh||'', venue:P.venue||P.journal||'', doi:P.doi||'', citation_apa:P.citation_apa||P.citation||'',
+          background:P.background||'', research_questions:arr(P.research_questions),
+          method:(P.method&&typeof P.method==='object')?P.method:(P.method?String(P.method):''),
+          key_findings:arr(P.key_findings||P.findings), limitations:arr(P.limitations), implications:arr(P.implications||P.teaching_implications),
+          keywords:arr(P.keywords),
+          quotable:arr(P.quotable||P.quotes).map(q=>typeof q==='string'?{quote:q}:{quote:q.quote||q.text||'',page:q.page||'',why:q.why||q.use||''}).filter(q=>q.quote)
+        };
+        if(!j.title&&P.title) s.title=P.title;
+        if(s.title==='書籍摘要') s.title=P.title||G(()=>document.getElementById('filename').textContent,'')||'論文摘要';
+      }
+      return s;
+    };
+
+    /* ---- 論文摘要的顯示 ---- */
+    const METHOD_LABEL={design:'研究設計',approach:'研究取向',participants:'參與者',sample:'樣本',setting:'研究場域',context:'研究情境',instruments:'研究工具',materials:'教材／工具',procedure:'研究流程',intervention:'教學介入',duration:'時間長度',data:'資料來源',analysis:'分析方法'};
+    function list(title,items){ if(!items||!items.length) return ''; return '<div class="sum-sec">'+title+'</div><div class="sum-block"><ul>'+items.map(x=>'<li>'+esc(typeof x==='string'?x:(x.text||JSON.stringify(x)))+'</li>').join('')+'</ul></div>'; }
+    function para(title,t){ return t?'<div class="sum-sec">'+title+'</div><div class="sum-block"><p>'+esc(t)+'</p></div>':''; }
+    function renderPaper(s){
+      const P=s.paper; let h='';
+      if(P.title_zh) h+='<div class="sum-block"><p style="color:var(--ink-dim)">'+esc(P.title_zh)+'</p></div>';
+      h+=para('一句話總結',s.thesis);
+      const bib=[]; if(P.venue)bib.push(['期刊／來源',P.venue]); if(s.year)bib.push(['年份',s.year]); if(P.doi)bib.push(['DOI',P.doi]);
+      if(bib.length||P.citation_apa){
+        h+='<div class="sum-sec">書目資料</div><div class="sum-block">'+bib.map(kv=>'<div class="kv"><b>'+esc(kv[0])+'</b><span>'+esc(kv[1])+'</span></div>').join('');
+        if(P.citation_apa) h+='<div class="sum-cite"><span>'+esc(P.citation_apa)+'</span><button class="sum-copy" type="button" data-copy="'+esc(P.citation_apa)+'" title="複製 APA 引用">📋 複製引用</button></div>';
+        h+='</div>';
+      }
+      h+=para('研究背景與缺口',P.background);
+      h+=list('研究問題',P.research_questions);
+      if(P.method&&typeof P.method==='object'){
+        const rows=Object.entries(P.method).filter(([,v])=>v&&String(v).trim());
+        if(rows.length) h+='<div class="sum-sec">研究方法</div><div class="sum-block">'+rows.map(([k,v])=>'<div class="kv"><b>'+esc(METHOD_LABEL[k]||k)+'</b><span>'+esc(Array.isArray(v)?v.join('、'):String(v))+'</span></div>').join('')+'</div>';
+      }else h+=para('研究方法',P.method);
+      h+=list('主要發現',P.key_findings);
+      h+=list('研究限制',P.limitations);
+      h+=list('教學／實務啟示',P.implications);
+      if(s.concepts&&s.concepts.length) h+='<div class="sum-sec">關鍵名詞</div><div class="sum-block">'+s.concepts.map(c=>'<div class="kv"><b>'+esc(c.term)+'</b><span>'+esc(c.def)+'</span></div>').join('')+'</div>';
+      else if(P.keywords.length) h+='<div class="sum-sec">關鍵詞</div><div class="sum-block"><p>'+esc(P.keywords.join('、'))+'</p></div>';
+      if(P.quotable.length){
+        h+='<div class="sum-sec">可引用的原文句子</div><div class="sum-block">';
+        P.quotable.forEach(q=>{
+          const pg=q.page?(' (p. '+String(q.page).replace(/^p\.?\s*/i,'')+')'):'';
+          h+='<div class="sum-quote"><div class="q">“'+esc(q.quote)+'”'+esc(pg)+'</div>'+(q.why?'<div class="w">'+esc(q.why)+'</div>':'')
+            +'<button class="sum-copy" type="button" data-copy="'+esc('“'+q.quote+'”'+pg)+'">📋 複製</button></div>';
+        });
+        h+='</div>';
+      }
+      if(s.chapters&&s.chapters.length){
+        h+='<div class="sum-sec">各段重點（點上方數字看整段）</div><div class="sum-block">';
+        s.chapters.forEach((c,i)=>{
+          h+='<h4>'+(i+1)+'. '+esc(c.title||'')+(c.title_en?' <span style="font-weight:400;color:var(--ink-dim);font-size:12px">'+esc(c.title_en)+'</span>':'')+'</h4>';
+          if(c.purpose) h+='<p>'+esc(c.purpose)+'</p>';
+          if(c.points&&c.points.length){ h+='<ul>'+c.points.slice(0,3).map(p=>'<li>'+esc(p)+'</li>').join('')+(c.points.length>3?'<li style="opacity:.6">…共 '+c.points.length+' 點</li>':'')+'</ul>'; }
+          h+='<button class="sum-jump" data-chap="'+i+'" style="display:none">📖 跳到全文 <span class="jp"></span></button>';
+        });
+        h+='</div>';
+      }
+      return h;
+    }
+    const origOverview=window.renderSummaryOverview;
+    window.renderSummaryOverview=function(s){ return (s&&s.paper&&!s.raw)?renderPaper(s):origOverview.apply(this,arguments); };
+    const origPlain=window.summaryToPlainText;
+    window.summaryToPlainText=function(sum,chapIdx){
+      if(!sum||!sum.paper||sum.raw||(chapIdx!=null&&chapIdx>=0)) return origPlain.apply(this,arguments);
+      const P=sum.paper, L=[sum.title||'論文摘要'];
+      if(sum.thesis)L.push('一句話總結：'+sum.thesis);
+      if(P.background)L.push('研究背景：'+P.background);
+      if(P.research_questions.length){ L.push('研究問題：'); P.research_questions.forEach(x=>L.push('・'+x)); }
+      if(P.method){ L.push('研究方法：'+(typeof P.method==='object'?Object.entries(P.method).filter(([,v])=>v).map(([k,v])=>(METHOD_LABEL[k]||k)+'，'+v).join('；'):P.method)); }
+      [['主要發現',P.key_findings],['研究限制',P.limitations],['教學與實務啟示',P.implications]].forEach(([t,a])=>{ if(a.length){ L.push(t+'：'); a.forEach(x=>L.push('・'+x)); } });
+      return L.map(x=>String(x).trim()).filter(Boolean).map(x=>/[。！？：.!?:]$/.test(x)?x:x+'。').join('\n');
+    };
+
+    /* ---- 全文擷取＋提示詞 ---- */
+    function guessKind(){
+      const name=G(()=>document.getElementById('filename').textContent,'')||'';
+      if(/文字版|arxiv|\bdoi\b|journal|論文|paper|thesis/i.test(name)) return 'paper';
+      return G(()=>docType==='pdf'&&totalPages<=80,false)?'paper':'book';
+    }
+    async function collectFullText(onProgress){
+      const tp=G(()=>totalPages,0), isPdf=G(()=>docType==='pdf',false), parts=[]; let chars=0, empty=0;
+      for(let p=1;p<=tp;p++){
+        let t=''; try{ t=((await getPageText(p))||'').replace(/\s+/g,' ').trim(); }catch(e){}
+        if(!t){ empty++; continue; }
+        parts.push(isPdf?'[第 '+p+' 頁]\n'+t:t); chars+=t.length;
+        if(onProgress&&p%10===0) onProgress(p,tp);
+        if(chars>600000) break;
+      }
+      return {text:parts.join('\n\n'),chars,pages:tp,empty,isPdf};
+    }
+    const PAPER_SCHEMA='{\n  "type": "paper",\n  "title": "論文原文標題",\n  "title_zh": "標題中文翻譯",\n  "authors": ["作者1", "作者2"],\n  "year": "年份",\n  "venue": "期刊或出處",\n  "doi": "DOI（沒有就留空）",\n  "citation_apa": "APA 第 7 版參考文獻格式",\n  "one_sentence": "一句話說明這篇研究做了什麼、發現什麼",\n  "background": "研究背景與想解決的缺口（2～3 句）",\n  "research_questions": ["研究問題或假設"],\n  "method": {"design": "研究設計", "participants": "參與者與人數", "setting": "研究場域", "instruments": "研究工具", "procedure": "研究流程或教學介入", "analysis": "分析方法"},\n  "key_findings": ["主要發現（盡量附數據）"],\n  "limitations": ["研究限制"],\n  "implications": ["對教學或實務的啟示"],\n  "key_terms": {"名詞（附英文）": "白話定義"},\n  "quotable": [{"quote": "值得引用的英文原句（逐字照抄）", "page": 頁碼數字, "why": "可以用在什麼地方"}],\n  "sections": [{"title": "原文段落標題", "title_zh": "中文標題", "page": 頁碼數字, "key_points": ["重點"]}]\n}';
+    const BOOK_SCHEMA='{\n  "title": "書名",\n  "authors": ["作者"],\n  "year": "出版年",\n  "central_thesis": "全書核心論點（2～3 句）",\n  "core_concepts": {"概念": "白話定義"},\n  "core_arguments": ["全書最重要的論點，6～10 條"],\n  "chapters": [{"number": 1, "title": "章標題", "page": 頁碼數字, "central_purpose": "這章在講什麼（一句）", "key_points": ["要點，4～6 條，含書中例子"], "key_terms": ["關鍵詞"]}]\n}';
+    function buildPrompt(kind,ft){
+      const pageRule=ft.isPdf?'內文中的「[第 N 頁]」是頁碼標記；"page" 欄位請填該內容所在的頁碼數字。':'內文沒有頁碼，"page" 欄位請刪除。';
+      const head=kind==='paper'
+        ?'你是協助台灣英語教師閱讀學術論文的研究助理。請仔細閱讀下面整篇論文，用繁體中文（台灣用語）整理摘要。'
+        :'你是專業的書籍摘要編輯。請仔細閱讀下面整本書，用繁體中文（台灣用語）整理成結構化摘要，章節依書中原本的章節。';
+      const rules=['只能根據內文，不要自行補充或編造；內文沒提到的欄位填空字串或空陣列。',
+        kind==='paper'?'"quotable" 的英文句子必須逐字照抄原文，挑 3～6 句最適合在論文或報告中引用的。':'每章要點要具體，盡量保留書中的例子與數據。',
+        pageRule,
+        '只輸出一個 JSON 物件，不要加 ``` 標記或任何說明文字。'];
+      return head+'\n\n規則：\n'+rules.map((r,i)=>(i+1)+'. '+r).join('\n')+'\n\nJSON 格式：\n'+(kind==='paper'?PAPER_SCHEMA:BOOK_SCHEMA)+'\n\n===== 以下是全文 =====\n'+ft.text;
+    }
+
+    /* ---- 解析 AI 回覆（容錯：```json 圍欄、前後說明文字、結尾多逗號、彎引號） ---- */
+    function parseReply(txt){
+      let t=String(txt||'').trim();
+      if(!t) throw new Error('還沒有貼上內容');
+      t=t.replace(/^﻿/,'').replace(/```(?:json)?/gi,'').trim();
+      const a=t.indexOf('{'), b=t.lastIndexOf('}');
+      if(a<0||b<=a) return null;
+      let body=t.slice(a,b+1);
+      const tries=[body, body.replace(/,\s*([}\]])/g,'$1'), body.replace(/,\s*([}\]])/g,'$1').replace(/[“”]/g,'"')];
+      for(const x of tries){ try{ return JSON.parse(x); }catch(e){} }
+      return null;
+    }
+    function importSummaryObject(j,source){
+      curSummary=window.normalizeSummary(j); curSummary.source=source||'import'; summaryChapIdx=-1;
+      saveSummaryForBook();
+      try{ switchDrawerTab('summary'); }catch(e){}
+      renderSummaryPanel();
+    }
+
+    /* ---- 下載摘要 ---- */
+    function downloadSummary(){
+      const s=G(()=>curSummary,null); if(!s){ say('還沒有摘要'); return; }
+      const name=String(s.title||'摘要').replace(/[\\/:*?"<>|]+/g,' ').trim().slice(0,80)+'_摘要.'+(s.raw?'md':'json');
+      const blob=new Blob([s.raw?s.raw:JSON.stringify(s,null,2)],{type:s.raw?'text/markdown':'application/json'});
+      const u=URL.createObjectURL(blob), a=document.createElement('a'); a.href=u; a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(u),30000);
+      say('已下載「'+name+'」');
+    }
+    function copyText(t,okMsg){
+      const fallback=()=>{ const ta=document.createElement('textarea'); ta.value=t; ta.setAttribute('readonly',''); ta.style.cssText='position:fixed;left:-9999px;top:0'; document.body.appendChild(ta); ta.select(); let ok=false; try{ ok=document.execCommand('copy'); }catch(e){} ta.remove(); return ok; };
+      if(navigator.clipboard&&navigator.clipboard.writeText) return navigator.clipboard.writeText(t).then(()=>{ say(okMsg); return true; },()=>{ const ok=fallback(); say(ok?okMsg:'無法複製，請改用「下載成 .txt」'); return ok; });
+      const ok=fallback(); say(ok?okMsg:'無法複製，請改用「下載成 .txt」'); return Promise.resolve(ok);
+    }
+
+    /* ---- 小幫手對話框 ---- */
+    let modal=null, ft=null, ftKey='', kind='paper';
+    function build(){
+      if(modal) return modal;
+      const st=document.createElement('style');
+      st.textContent=
+        '#sumHelper .modal{width:560px}'+
+        '#sumHelper .sh-step{margin-top:16px;padding-top:14px;border-top:1px solid var(--bar-line)}'+
+        '#sumHelper .sh-step:first-of-type{border-top:none;padding-top:0}'+
+        '#sumHelper .sh-n{display:inline-flex;width:22px;height:22px;border-radius:50%;background:var(--brass);color:#1a1205;font-weight:700;font-size:12px;align-items:center;justify-content:center;margin-right:8px}'+
+        '#sumHelper .sh-t{font-weight:700;font-size:14px}'+
+        '#sumHelper .sh-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}'+
+        '#sumHelper .sh-row .btn{height:38px}'+
+        '#sumHelper .sh-kind{display:flex;gap:8px;margin-top:10px}'+
+        '#sumHelper .sh-kind button{flex:1;height:40px;border-radius:10px;border:1px solid var(--bar-line);background:none;color:inherit;font-size:13px;cursor:pointer}'+
+        '#sumHelper .sh-kind button.on{border-color:var(--brass);box-shadow:inset 0 0 0 1px var(--brass);font-weight:700}'+
+        '#sumHelper .sh-info{font-size:12px;color:var(--ink-dim);margin-top:8px;line-height:1.7}'+
+        '#sumHelper .sh-info.warn{color:#f0b35a}'+
+        '#sumHelper .sh-info a{color:var(--brass-hi);font-weight:600}'+
+        'body.theme-day #sumHelper .sh-info a{color:#8a5a00}'+
+        '#sumHelper textarea{width:100%;height:120px;margin-top:10px;background:#1c212a;border:1px solid var(--bar-line);color:var(--ink);border-radius:8px;padding:8px 10px;font-size:12.5px;line-height:1.5;resize:vertical;user-select:text;font-family:inherit}'+
+        'body.theme-day #sumHelper textarea{background:#f6f8fa;color:#101820;border-color:#c9d2db}'+
+        'body.theme-day #sumHelper .sh-info.warn{color:#9a5b00}'+
+        '#sumHelper .sh-ai a{display:inline-flex;align-items:center;height:36px;padding:0 12px;border-radius:999px;border:1px solid var(--bar-line);color:inherit;text-decoration:none;font-size:13px}'+
+        '#sumHelper .sh-ai a:hover{border-color:var(--brass)}'+
+        '#sumHelper .sh-err{color:#ff9b8f;font-size:12.5px;margin-top:8px;min-height:1em}'+
+        'body.theme-day #sumHelper .sh-err{color:#b42318}'+
+        '.sum-cite{display:flex;flex-direction:column;gap:6px;margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(214,161,74,.08);font-size:12.5px;line-height:1.6;user-select:text}'+
+        '.sum-quote{margin:8px 0;padding:8px 10px;border-left:3px solid var(--brass);background:rgba(214,161,74,.06);border-radius:0 8px 8px 0;user-select:text}'+
+        '.sum-quote .q{font-size:13px;line-height:1.65;font-style:italic}'+
+        '.sum-quote .w{font-size:12px;color:var(--ink-dim);margin-top:4px}'+
+        '.sum-copy{align-self:flex-start;margin-top:6px;background:none;border:1px solid var(--bar-line);color:var(--ink-dim);border-radius:6px;font-size:11.5px;padding:3px 9px;cursor:pointer}'+
+        '.sum-copy:hover{border-color:var(--brass);color:var(--brass-hi)}'+
+        '.sum-empty .sum-hint{margin-top:14px;font-size:11.5px;opacity:.75;line-height:1.7}';
+      document.head.appendChild(st);
+      modal=document.createElement('div'); modal.className='modal-bg'; modal.id='sumHelper';
+      modal.innerHTML='<div class="modal" role="dialog" aria-labelledby="shT">'
+        +'<h3 id="shT">✨ 用 AI 幫你做摘要</h3>'
+        +'<p>不需要金鑰：複製 → 貼給 Claude／ChatGPT／Gemini → 把回覆貼回來，就會匯入這本書的摘要。</p>'
+        +'<div class="sh-step"><span class="sh-n">1</span><span class="sh-t">這是什麼？</span>'
+        +'<div class="sh-kind"><button type="button" data-k="paper">📑 論文（研究問題、方法、發現…）</button><button type="button" data-k="book">📚 書籍（依章節）</button></div>'
+        +'<div class="sh-info" id="shInfo">正在擷取全文…</div>'
+        +'<div class="sh-row"><button class="btn primary" type="button" id="shCopy" disabled>📋 複製提示詞＋全文</button><button class="btn" type="button" id="shTxt" disabled>⬇ 下載成 .txt</button></div></div>'
+        +'<div class="sh-step"><span class="sh-n">2</span><span class="sh-t">貼給 AI</span>'
+        +'<div class="sh-row sh-ai"><a href="https://claude.ai/new" target="_blank" rel="noopener">Claude</a><a href="https://chatgpt.com/" target="_blank" rel="noopener">ChatGPT</a><a href="https://gemini.google.com/app" target="_blank" rel="noopener">Gemini</a></div>'
+        +'<div class="sh-info">打開任一個，在對話框貼上（電腦 Ctrl＋V／⌘V，手機長按→貼上）後送出。全文太長貼不進去時，改用「下載成 .txt」再把檔案上傳給 AI，並說「請依檔案裡的指示做」。</div>'
+        +'<div class="sh-row" id="shGemRow" style="display:none"><button class="btn" type="button" id="shGem">⚡ 直接用我的 Gemini 金鑰自動完成</button></div></div>'
+        +'<div class="sh-step"><span class="sh-n">3</span><span class="sh-t">把 AI 的回覆貼回來</span>'
+        +'<textarea id="shReply" placeholder="把 AI 回覆的整段內容貼在這裡（以 { 開頭的 JSON）"></textarea>'
+        +'<div class="sh-err" id="shErr" aria-live="polite"></div>'
+        +'<div class="sh-info">已經有摘要檔（.json／.md）？<a href="#" id="shFile">直接匯入檔案</a></div></div>'
+        +'<div class="actions"><button class="btn" type="button" id="shClose">關閉</button><button class="btn primary" type="button" id="shImport">匯入摘要</button></div>'
+        +'</div>';
+      document.body.appendChild(modal);
+      const close=()=>{ modal.style.display='none'; };
+      el('shClose').onclick=close;
+      modal.addEventListener('click',e=>{ if(e.target===modal) close(); });
+      modal.addEventListener('keydown',e=>{ if(e.key==='Escape') close(); });
+      modal.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{ kind=b.getAttribute('data-k'); syncKind(); });
+      el('shCopy').onclick=()=>{ if(!ft) return; copyText(buildPrompt(kind,ft),'已複製！到 AI 的對話框貼上送出 👉'); };
+      el('shTxt').onclick=()=>{
+        if(!ft) return;
+        const name=String(G(()=>document.getElementById('filename').textContent,'')||'全文').replace(/\.(pdf|epub|docx|pptx)$/i,'').replace(/[\\/:*?"<>|]+/g,' ').slice(0,70)+'_給AI做摘要.txt';
+        const u=URL.createObjectURL(new Blob([buildPrompt(kind,ft)],{type:'text/plain;charset=utf-8'})), a=document.createElement('a'); a.href=u; a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(u),30000);
+        say('已下載，把這個檔案上傳給 AI');
+      };
+      el('shFile').onclick=e=>{ e.preventDefault(); close(); el('summaryFileInput').click(); };
+      el('shGem').onclick=()=>geminiGenerate();
+      el('shImport').onclick=()=>{
+        const err=el('shErr'); err.textContent='';
+        const txt=el('shReply').value;
+        let j; try{ j=parseReply(txt); }catch(e){ err.textContent=e.message; return; }
+        if(!j){
+          if(txt.trim().length>40&&confirm('看不出這是 JSON 格式（AI 可能沒照格式回覆）。\n要當作「純文字摘要」直接匯入嗎？\n\n（按「取消」可以請 AI：「請只輸出 JSON」再貼一次）')){
+            curSummary={title:G(()=>document.getElementById('filename').textContent,'')||'摘要',source:'import',raw:txt.trim()}; summaryChapIdx=-1; saveSummaryForBook();
+            try{ switchDrawerTab('summary'); }catch(e){} renderSummaryPanel(); close(); say('已匯入摘要 📄'); return;
+          }
+          err.textContent='看不出 JSON 格式。請確認貼上的是 AI 回覆的完整內容（從 { 到 }）。'; return;
+        }
+        importSummaryObject(j,'ai-paste'); el('shReply').value=''; close();
+        say('已匯入摘要 📄');
+      };
+      return modal;
+    }
+    function syncKind(){ modal.querySelectorAll('[data-k]').forEach(b=>b.classList.toggle('on',b.getAttribute('data-k')===kind)); }
+    function updateInfo(){
+      const info=el('shInfo');
+      if(!ft){ info.className='sh-info'; info.textContent='正在擷取全文…'; return; }
+      const wan=(ft.chars/10000).toFixed(ft.chars<100000?1:0);
+      if(ft.chars<200){ info.className='sh-info warn'; info.textContent=ft.empty>0&&G(()=>isScannedPdf,false)?'這是掃描版，還沒有文字。請先按上方「🔍 辨識文字」，辨識完再來做摘要。':'可擷取的文字太少，沒辦法做摘要。'; el('shCopy').disabled=true; el('shTxt').disabled=true; return; }
+      info.className='sh-info'+(ft.chars>150000?' warn':'');
+      info.textContent='已擷取 '+ft.pages+' 頁、約 '+wan+' 萬字。'+(ft.chars>150000?'全文很長，建議用「下載成 .txt」上傳給 AI（直接貼上可能超過長度上限）。':'');
+      el('shCopy').disabled=false; el('shTxt').disabled=false;
+    }
+    async function openHelper(){
+      let loaded=false; try{ loaded=docLoaded(); }catch(e){}
+      if(!loaded){ say('請先開啟一本書或一篇論文'); return; }
+      build(); modal.style.display='flex';
+      el('shErr').textContent='';
+      el('shGemRow').style.display=G(()=>lsGet('tr_gemini_key',''),'')?'':'none';
+      const key=G(()=>fileKey,'')+'|'+G(()=>totalPages,0);
+      if(key!==ftKey){
+        ftKey=key; ft=null; kind=guessKind(); syncKind(); updateInfo();
+        el('shCopy').disabled=true; el('shTxt').disabled=true;
+        const mine=key;
+        const r=await collectFullText((p,tp)=>{ if(mine===ftKey) el('shInfo').textContent='正在擷取全文… '+p+' / '+tp+' 頁'; });
+        if(mine!==ftKey) return;
+        ft=r;
+      }
+      syncKind(); updateInfo();
+    }
+    async function geminiGenerate(){
+      const key=G(()=>lsGet('tr_gemini_key',''),''); if(!key){ say('請先在「翻譯設定」填入 Gemini 金鑰'); return; }
+      if(!ft||ft.chars<200){ say('還沒擷取到全文'); return; }
+      const btn=el('shGem'), err=el('shErr'); btn.disabled=true; const old=btn.textContent; btn.textContent='⏳ Gemini 正在閱讀全文…（約 30～90 秒）'; err.textContent='';
+      try{
+        const model=G(()=>lsGet('tr_gemini_model','gemini-2.5-flash'),'gemini-2.5-flash');
+        const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent?key='+encodeURIComponent(key),{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({contents:[{parts:[{text:buildPrompt(kind,{...ft,text:ft.text.slice(0,400000)})}]}],generationConfig:{temperature:0.3,responseMimeType:'application/json'}})});
+        if(!r.ok) throw new Error('Gemini 回應 '+r.status+'（請確認金鑰與額度）');
+        const j=await r.json();
+        const out=(j&&j.candidates&&j.candidates[0]&&j.candidates[0].content&&j.candidates[0].content.parts||[]).map(p=>p.text||'').join('');
+        const parsed=parseReply(out); if(!parsed) throw new Error('AI 回傳的格式無法解析，請再試一次或改用複製貼上');
+        importSummaryObject(parsed,'ai'); modal.style.display='none'; say('AI 摘要已完成 ✨');
+      }catch(e){ err.textContent='自動生成失敗：'+(e&&e.message||e); }
+      finally{ btn.disabled=false; btn.textContent=old; }
+    }
+    window.generateSummaryAI=openHelper;          // 「✨ 用 AI 生成摘要」「↻ AI 重新生成」都改開小幫手
+    window.openSummaryHelper=openHelper;
+    window.__summaryHelper={buildPrompt,parseReply,collectFullText,guessKind,importSummaryObject,downloadSummary};
+
+    /* ---- 摘要面板：調整空白狀態的文字、加上下載與複製按鈕 ---- */
+    const origPanel=window.renderSummaryPanel;
+    window.renderSummaryPanel=function(){
+      const r=origPanel.apply(this,arguments);
+      try{
+        const box=el('summaryPanel'); if(!box) return r;
+        const gen=el('sumGenBtn');
+        if(gen){
+          gen.textContent='✨ 用 AI 做摘要（不需金鑰）';
+          const imp=el('sumImportBtn'); if(imp) imp.textContent='📂 匯入摘要檔（.json／.md）';
+          const empty=box.querySelector('.sum-empty');
+          if(empty){
+            const hint=[...empty.children].find(x=>x.tagName==='DIV'&&!x.classList.contains('sum-actions'));
+            if(hint){ hint.className='sum-hint'; hint.removeAttribute('style'); hint.textContent='小幫手會幫你把全文和提示詞準備好，貼給 Claude／ChatGPT／Gemini，再把回覆貼回來就完成。論文會整理成研究問題、方法、發現、限制、教學啟示與可引用的句子。'; }
+          }
+        }
+        const del=el('sumDelBtn');
+        if(del&&!el('sumDlBtn')){
+          const dl=document.createElement('button'); dl.className='sum-chip'; dl.id='sumDlBtn'; dl.type='button'; dl.textContent='💾 下載'; dl.title='把摘要下載成檔案保存或分享（之後可再匯入）';
+          dl.onclick=downloadSummary; del.insertAdjacentElement('beforebegin',dl);
+          const rg=el('sumRegenBtn'); if(rg) rg.textContent='✨ 用 AI 重做';
+        }
+        box.querySelectorAll('.sum-copy[data-copy]').forEach(b=>{ b.onclick=e=>{ e.stopPropagation(); copyText(b.getAttribute('data-copy'),'已複製'); }; });
+      }catch(e){}
+      return r;
+    };
   })();
 })();

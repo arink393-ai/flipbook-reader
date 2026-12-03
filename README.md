@@ -14,6 +14,10 @@ PDF（含掃描書 OCR）、Word（.docx）、EPUB、PowerPoint（.pptx）。簡
 
 「🌐 整頁翻譯」在側邊（手機為下方面板）逐段列出目前頁面（雙頁時兩頁）的原文與中文，翻頁自動跟著換；PDF 依行距分段，翻譯來源沿用朗讀設定。書庫可建立資料夾分類：書卡右上角「⋯」可放進資料夾、下載到裝置、打開原始網址或移除；電腦上可把書卡拖到資料夾上。選著某個資料夾時新開的書會直接放進去；刪除資料夾不會刪書。
 
+## 摘要小幫手（論文／書籍）
+
+目錄抽屜「📄 摘要」→「✨ 用 AI 做摘要」：自動擷取全文（PDF 加上「[第 N 頁]」標記），連同提示詞一鍵複製或下載成 .txt，貼給 Claude／ChatGPT／Gemini，再把回覆貼回來即匯入（不需金鑰；回覆可含 ``` 圍欄、前後說明文字或結尾逗號）。有 Gemini 金鑰時可在小幫手內一鍵自動完成。論文格式欄位：`type:"paper"`、`one_sentence`、`citation_apa`、`background`、`research_questions`、`method{}`、`key_findings`、`limitations`、`implications`、`key_terms`、`quotable[{quote,page,why}]`、`sections[{title,title_zh,page,key_points}]`；書籍沿用 `central_thesis`、`core_concepts`、`chapters`（可加 `page`）。摘要可「💾 下載」成 .json，匯回後內容相同。
+
 ## 本機單檔
 
 `npm run build:standalone -- /absolute/path/閱讀器.html` 會把兩個本機 JS 內嵌成單一 HTML。第一次覆寫會保留 `.backup-before-2026.10.07` 備份。不要再分別修改網站與輸出檔。書庫/筆記仍在原瀏覽器的 IndexedDB/localStorage，並不隨 HTML 檔案跨裝置同步。
