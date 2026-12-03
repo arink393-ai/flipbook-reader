@@ -1063,3 +1063,144 @@
     };
   })();
 })();
+
+/* ============================================================
+ * 3) 摘要「跳到全文」——點摘要章節即可把中央頁面翻到對應頁
+ *    以覆寫 window 函式的方式附加，完全不動主程式。全域存取一律包 try/catch
+ *    （比照本檔既有做法，個別全域未就緒也不會中斷）。
+ *    頁碼：章節自帶 page → 直接用；否則用英文標題/關鍵詞/要點掃全文計分定位；找不到自動隱藏。
+ * ========================================================== */
+(function(){
+  'use strict';
+  if(typeof window.renderSummaryPanel!=='function') return;   // 主程式沒有摘要功能就不掛
+  var G=function(fn,dflt){ try{ return fn(); }catch(e){ return dflt; } };   // 安全讀全域
+
+  try{
+    var st=document.createElement('style');
+    st.setAttribute('data-reader-enhance','summary-jump');
+    st.textContent='.sum-jump{display:inline-flex!important;align-items:center;gap:5px;width:auto!important;'
+      +'background:rgba(214,161,74,.12);border:1px solid var(--bar-line)!important;color:var(--brass-hi);'
+      +'font-size:12px;line-height:1.4;padding:6px 11px;border-radius:8px;cursor:pointer;margin:6px 0 4px;'
+      +'border-left:1px solid var(--bar-line)!important;touch-action:manipulation}'
+      +'.sum-jump:active{opacity:.8}.sum-jump .jp{font-weight:700}';
+    (document.head||document.documentElement).appendChild(st);
+  }catch(e){}
+
+  function esc(s){ try{ if(typeof sEsc==='function')return sEsc(s); }catch(e){} return String(s==null?'':s).replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c];}); }
+  function pickProbes(c){
+    var probes=[];
+    var add=function(t){ t=String(t||'').trim(); if(t.length>=4)probes.push(t); };
+    add(c.title_en);
+    (c.terms||[]).forEach(add);
+    (c.points||[]).forEach(function(p){
+      var en=String(p).match(/[A-Za-z][A-Za-z'’\- ]{5,}/g);
+      if(en)en.slice(0,2).forEach(function(x){ add(x.trim()); });
+    });
+    add(c.title);
+    return [...new Set(probes)].slice(0,6);
+  }
+  async function findPageForChapter(c){
+    var tp=G(function(){return totalPages;},0);
+    if(c.page!=null && c.page>=1 && c.page<=tp) return c.page;
+    if(c._page!==undefined) return c._page;
+    var ok=G(function(){return docLoaded();},false);
+    var probes=pickProbes(c);
+    if(!probes.length || !ok || !tp){ c._page=null; return null; }
+    var best=-1, bestScore=0;
+    var maxScan=Math.min(tp, 400);
+    for(var p=1;p<=maxScan;p++){
+      var txt='';
+      try{ txt=((await getPageText(p))||'').toLowerCase(); }catch(e){ continue; }
+      if(!txt)continue;
+      var score=0;
+      probes.forEach(function(pr){ if(txt.indexOf(pr.toLowerCase())>=0)score++; });
+      if(score>bestScore){ bestScore=score; best=p; if(score===probes.length)break; }
+    }
+    c._page = (bestScore>0 ? best : null);
+    return c._page;
+  }
+  function goToPage(p){
+    if(!(p>=1))return;
+    // 優先複用主程式既有的「跳到某頁」函式
+    if(G(function(){return typeof jumpTo;},'')==='function'){ try{ jumpTo(p); return; }catch(e){} }
+    try{
+      curPage=Math.min(totalPages, Math.max(1,p));
+      if(viewMode==='spread'&&curPage%2===0&&curPage>1)curPage--;
+      if(typeof closeDrawer==='function')closeDrawer();
+      if(typeof paintBook==='function')paintBook();
+    }catch(e){}
+    try{ if(typeof toast==='function')toast('已跳到第 '+p+' 頁'); }catch(e){}
+  }
+  async function wireChapterJumps(){
+    var cs=G(function(){return curSummary;},null);
+    if(!cs||!cs.chapters)return;
+    var btns=[...document.querySelectorAll('.sum-jump[data-chap]')];
+    for(var i=0;i<btns.length;i++){
+      var btn=btns[i];
+      var ci=parseInt(btn.dataset.chap); var c=cs.chapters[ci];
+      if(!c){ btn.style.display='none'; continue; }
+      var pg=await findPageForChapter(c);
+      if(pg){ btn.dataset.page=pg; var jp=btn.querySelector('.jp'); if(jp)jp.textContent='第 '+pg+' 頁'; (function(pp){ btn.onclick=function(){ goToPage(pp); }; })(pg); btn.style.display=''; }
+      else { btn.style.display='none'; }
+    }
+  }
+
+  window.renderChapterSummary=function(c){
+    var ci=G(function(){return summaryChapIdx;},-1);
+    var h='<div class="sum-block">';
+    h+='<h4>'+esc(c.number!=null?('第 '+c.number+' 章'):'')+' '+esc(c.title||'')+'</h4>';
+    if(c.title_en)h+='<p style="color:var(--ink-dim);font-size:12px">'+esc(c.title_en)+'</p>';
+    h+='<button class="sum-jump" data-chap="'+ci+'" style="display:none">📖 跳到全文 <span class="jp"></span></button>';
+    if(c.purpose)h+='<p>'+esc(c.purpose)+'</p>';
+    if(c.points&&c.points.length){ h+='<ul>'; c.points.forEach(function(p){ h+='<li>'+esc(p)+'</li>'; }); h+='</ul>'; }
+    if(c.terms&&c.terms.length){ h+='<p style="margin-top:8px"><span class="term">關鍵詞：</span>'+esc([].concat(c.terms).join('、'))+'</p>'; }
+    if(c.data && typeof c.data==='object'){
+      h+='<div style="margin-top:8px">';
+      Object.entries(c.data).forEach(function(kv){ h+='<div class="kv"><b>'+esc(kv[0])+'</b><span>'+esc(Array.isArray(kv[1])?kv[1].join('、'):String(kv[1]))+'</span></div>'; });
+      h+='</div>';
+    }
+    h+='</div>';
+    return h;
+  };
+  window.renderSummaryOverview=function(s){
+    var h='';
+    if(s.raw){ h+='<div class="sum-block"><p style="white-space:pre-wrap">'+esc(s.raw.slice(0,20000))+'</p></div>'; return h; }
+    if(s.thesis){ h+='<div class="sum-sec">核心論點</div><div class="sum-block"><p>'+esc(s.thesis)+'</p></div>'; }
+    if(s.concepts&&s.concepts.length){
+      h+='<div class="sum-sec">核心概念</div><div class="sum-block">';
+      s.concepts.forEach(function(c){ h+='<div class="kv"><b>'+esc(c.term)+'</b><span>'+esc(c.def)+'</span></div>'; });
+      h+='</div>';
+    }
+    if(s.arguments&&s.arguments.length){
+      h+='<div class="sum-sec">核心論點清單</div><div class="sum-block"><ul>';
+      s.arguments.forEach(function(a){ h+='<li>'+esc(typeof a==='string'?a:(a.text||a.argument||JSON.stringify(a)))+'</li>'; });
+      h+='</ul></div>';
+    }
+    if(s.chapters&&s.chapters.length){
+      h+='<div class="sum-sec">各章要點（點數字看整章）</div><div class="sum-block">';
+      s.chapters.forEach(function(c,i){
+        h+='<h4>'+esc(c.number!=null?('第 '+c.number+' 章'):('第 '+(i+1)+' 章'))+' '+esc(c.title||'')+'</h4>';
+        if(c.points&&c.points.length){ h+='<ul>'; c.points.slice(0,3).forEach(function(p){ h+='<li>'+esc(p)+'</li>'; }); if(c.points.length>3)h+='<li style="opacity:.6">…共 '+c.points.length+' 點</li>'; h+='</ul>'; }
+        h+='<button class="sum-jump" data-chap="'+i+'" style="display:none">📖 跳到全文 <span class="jp"></span></button>';
+      });
+      h+='</div>';
+    }
+    if(s.corpora&&s.corpora.length){
+      h+='<div class="sum-sec">語料庫 / 資料來源</div><div class="sum-block">';
+      s.corpora.forEach(function(c){ h+='<div class="kv"><b>'+esc(c.abbr||c.name||'')+'</b><span>'+esc((c.full||'')+(c.size?(' ('+c.size+')'):''))+'</span></div>'; });
+      h+='</div>';
+    }
+    return h;
+  };
+
+  var _origPanel=window.renderSummaryPanel;
+  window.renderSummaryPanel=function(){
+    var r=_origPanel.apply(this,arguments);
+    try{ wireChapterJumps(); }catch(e){}
+    return r;
+  };
+
+  window.findPageForChapter=findPageForChapter;
+  window.__summaryGoToPage=goToPage;
+  window.wireChapterJumps=wireChapterJumps;
+})();
