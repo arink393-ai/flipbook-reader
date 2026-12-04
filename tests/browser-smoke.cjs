@@ -99,5 +99,16 @@ const {pathToFileURL}=require('node:url');
     assert.deepEqual(paper,{type:'paper',hasRQ:true,hasQuote:true,chips:2,same:true,prompt:true,gen:true});
     await page.evaluate(()=>{lsRemove(summaryKey());curSummary=null;});
     assert.deepEqual(errors,[]);console.log('PASS summary helper parses AI replies and renders paper summaries');
+    // 一鍵開啟資料夾：只收書籍檔、放進同名資料夾、重複匯入不重複存、刪除資料夾後書還在
+    const batch=await page.evaluate(async()=>{
+      const mk=(n,b)=>({file:new File([b],n),path:'課程講義/'+n});
+      const items=[mk('x1.pdf',new Uint8Array([37,80,68,70])),mk('x2.epub',new Uint8Array([80,75,3,4])),mk('notes.txt','hi'),mk('.hidden.pdf',new Uint8Array([1]))];
+      const before=(await libAll()).length;await importFilesToShelf(items,'課程講義');
+      const mid=(await libAll()).length;await importFilesToShelf(items,'課程講義');const again=(await libAll()).length;
+      const inFolder=(await libAll()).filter(b=>b.folder==='課程講義').length,cur=shelfFolderCur;
+      for(const b of await libAll())if(b.folder==='課程講義')await libDel(b.id);setShelfFolders(shelfFolders().filter(f=>f!=='課程講義'));setShelfFolderCur('');await renderShelf();
+      return {added:mid-before,again:again-mid,inFolder,cur,btn:!!document.getElementById('folderBtn2')};});
+    assert.deepEqual(batch,{added:2,again:0,inFolder:2,cur:'課程講義',btn:true});
+    assert.deepEqual(errors,[]);console.log('PASS folder import adds books into a same-named shelf folder');
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

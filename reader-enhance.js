@@ -13,6 +13,7 @@
  * 22) 用網址開啟論文／文章（arXiv、DOI、ERIC、PDF 連結、網頁文字版→EPUB）
  * 23) 整頁翻譯側邊面板　24) 手機選單加「用網址開啟」「整頁翻譯」
  * 25) 摘要小幫手（免金鑰：複製給 AI → 貼回匯入）＋論文摘要格式＋下載摘要
+ * 26) 一鍵開啟資料夾：整個資料夾匯入書庫並放進同名資料夾（可拖曳資料夾；iPhone 改多選檔案）
  */
 (function(){
   'use strict';
@@ -2128,5 +2129,191 @@
       }catch(e){}
       return r;
     };
+  })();
+
+  /* ---------- 26) 一鍵開啟資料夾：整個資料夾的書／論文一次匯入書庫，並放進同名的書庫資料夾 ----------
+   * 電腦：選資料夾（含子資料夾）或把資料夾拖進視窗；iPhone／iPad 不能選資料夾，改成「一次選多個檔案」。
+   * 只收 PDF／EPUB／DOCX／PPTX；已經在書庫的書不重複存。完成後書庫直接切到這個資料夾。 */
+  (function(){
+    if(typeof window.libPut!=='function'&&typeof libPut!=='function') return;
+    const el=id=>document.getElementById(id);
+    const OK=/\.(pdf|epub|docx|pptx)$/i;
+    const isIOS=/iP(hone|ad|od)/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+    const say=m=>{ try{ toast(m); }catch(e){} };
+    const mime={pdf:'application/pdf',epub:'application/epub+zip',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation'};
+
+    function textCover(name){
+      const cv=document.createElement('canvas'); cv.width=200; cv.height=266; const ctx=cv.getContext('2d');
+      ctx.fillStyle='#efe6d6'; ctx.fillRect(0,0,200,266); ctx.fillStyle='#d6a14a'; ctx.fillRect(0,0,200,8);
+      ctx.fillStyle='#1a1300'; ctx.font='bold 13px Georgia,serif';
+      const title=name.replace(/\.(pdf|docx|epub|pptx)$/i,''); const lines=[]; let line='';
+      // 中文沒有空白，逐字換行；英文逐詞換行
+      (title.match(/[A-Za-z0-9'’\-]+\s*|\s+|./g)||[]).forEach(w=>{ const t=line+w; if(ctx.measureText(t).width>168&&line){ lines.push(line.trim()); line=w.trimStart(); } else line=t; });
+      if(line.trim()) lines.push(line.trim());
+      lines.slice(0,7).forEach((l,i)=>ctx.fillText(l,16,100+i*18));
+      ctx.fillStyle='#9c7a3a'; ctx.font='11px sans-serif';
+      const ext=(name.match(/\.(\w+)$/)||[])[1]||''; ctx.fillText(ext.toLowerCase()==='pptx'?'PPTX 簡報':ext.toUpperCase(),16,246);
+      return cv.toDataURL('image/jpeg',0.85);
+    }
+    async function pdfInfo(file){
+      if(!window.pdfjsLib) return {pages:0,cover:textCover(file.name)};
+      let doc=null;
+      try{
+        doc=await pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise;
+        const page=await doc.getPage(1); const v1=page.getViewport({scale:1}); const vp=page.getViewport({scale:200/v1.width});
+        const cv=document.createElement('canvas'); cv.width=Math.floor(vp.width); cv.height=Math.floor(vp.height);
+        await page.render({canvasContext:cv.getContext('2d',{alpha:false}),viewport:vp}).promise;
+        return {pages:doc.numPages,cover:cv.toDataURL('image/jpeg',0.8)};
+      }catch(e){ return {pages:0,cover:textCover(file.name)}; }
+      finally{ try{ if(doc) doc.destroy(); }catch(e){} }
+    }
+
+    let busy=false;
+    async function importFiles(items,folderName){
+      // items: [{file, path}]
+      if(busy){ say('上一批還在匯入中'); return; }
+      const list=items.filter(x=>x.file&&OK.test(x.file.name)&&!/^\./.test(x.file.name)&&x.file.size>0);
+      const skipped=items.length-list.length;
+      if(!list.length){ say(items.length?'這個資料夾裡沒有 PDF、EPUB、Word 或 PowerPoint 檔案':'沒有選到檔案'); return; }
+      list.sort((a,b)=>(a.path||a.file.name).localeCompare(b.path||b.file.name,'zh-Hant',{numeric:true}));
+      folderName=String(folderName||'').replace(/\s+/g,' ').trim().slice(0,40);
+      if(folderName){ const fl=shelfFolders(); if(!fl.includes(folderName)){ fl.push(folderName); setShelfFolders(fl); } }
+      busy=true; let added=0, existed=0, failed=0;
+      // 匯入的書排在「最近讀的那本」後面，首頁的「繼續閱讀」仍指向真正上次讀的書
+      let base=Date.now(); try{ const all=await libAll()||[]; const mx=Math.max(0,...all.map(b=>b.lastOpened||0)); if(mx) base=mx-1; }catch(e){}
+      try{
+        for(let i=0;i<list.length;i++){
+          const f=list[i].file;
+          try{ showLoading('匯入資料夾「'+(folderName||'')+'」… '+(i+1)+' / '+list.length+'：'+f.name); }catch(e){}
+          const id='pg_'+f.name+'_'+f.size;
+          try{
+            const old=await libGet(id).catch(()=>null);
+            if(old){
+              existed++;
+              if(folderName&&!old.folder){ old.folder=folderName; await libPut(old); }
+              continue;
+            }
+            const ext=f.name.split('.').pop().toLowerCase();
+            const info=ext==='pdf'?await pdfInfo(f):{pages:0,cover:textCover(f.name)};
+            let data=f; if(!data.type&&mime[ext]){ try{ data=new File([f],f.name,{type:mime[ext],lastModified:f.lastModified}); }catch(e){} }
+            await libPut({id,name:f.name,size:f.size,pages:info.pages,cover:info.cover,scanned:false,ocrComplete:false,
+              addedAt:Date.now(),lastOpened:base-i,data,folder:folderName||'',src:''});
+            added++;
+          }catch(e){ console.error(e); failed++; }
+        }
+      }finally{
+        busy=false; try{ hideLoading(); }catch(e){}
+      }
+      try{ if(navigator.storage&&navigator.storage.persist) navigator.storage.persist().catch(()=>{}); }catch(e){}
+      if(folderName) setShelfFolderCur(folderName);
+      // 回到書庫畫面，直接看到這個資料夾
+      try{ const empty=el('empty'); if(empty){ empty.style.display='flex'; } }catch(e){}
+      try{ await renderShelf(); updateUsage(); syncElderUi(); }catch(e){}
+      const bits=[]; if(added)bits.push('新增 '+added+' 本'); if(existed)bits.push(existed+' 本原本就在書庫'); if(failed)bits.push(failed+' 本失敗'); if(skipped)bits.push('略過 '+skipped+' 個非書籍檔案');
+      say((folderName?'📁「'+folderName+'」：':'')+(bits.join('，')||'完成'));
+    }
+    window.importFilesToShelf=importFiles;
+
+    /* ---- 選資料夾 ---- */
+    let dirInput=null, multiInput=null;
+    function mkInput(dir){
+      const i=document.createElement('input'); i.type='file'; i.multiple=true;
+      i.accept='.pdf,.epub,.docx,.pptx,application/pdf,application/epub+zip,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation';
+      if(dir){ i.setAttribute('webkitdirectory',''); i.setAttribute('directory',''); i.removeAttribute('accept'); }
+      i.style.cssText='position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0';   // iOS 不接受隱藏的檔案輸入框
+      document.body.appendChild(i); return i;
+    }
+    function pickFolder(){
+      const canDir=!isIOS&&('webkitdirectory' in document.createElement('input'));
+      if(canDir){
+        if(!dirInput){
+          dirInput=mkInput(true); dirInput.id='folderInput';
+          dirInput.addEventListener('change',()=>{
+            const files=[...(dirInput.files||[])]; dirInput.value='';
+            if(!files.length) return;
+            const top=((files[0].webkitRelativePath||'').split('/')[0])||'';
+            importFiles(files.map(f=>({file:f,path:f.webkitRelativePath||f.name})),top);
+          });
+        }
+        dirInput.click();
+      }else{
+        if(!multiInput){
+          multiInput=mkInput(false); multiInput.id='multiFileInput';
+          multiInput.addEventListener('change',()=>{
+            const files=[...(multiInput.files||[])]; multiInput.value='';
+            if(!files.length) return;
+            const cur=(typeof shelfFolderForNewBook==='function')?shelfFolderForNewBook():'';
+            let name=cur;
+            if(!name&&files.length>1){
+              const d=new Date(); name=(prompt('這 '+files.length+' 個檔案要放進哪個書庫資料夾？\n（留空＝不放資料夾）','新資料夾 '+(d.getMonth()+1)+'/'+d.getDate())||'').trim();
+            }
+            importFiles(files.map(f=>({file:f,path:f.name})),name);
+          });
+        }
+        if(isIOS) say('iPhone／iPad 不能直接選資料夾：請在「檔案」裡按「選取」一次勾選多本');
+        multiInput.click();
+      }
+    }
+    window.pickFolderToShelf=pickFolder;
+
+    /* ---- 把資料夾（或多個檔案）拖進視窗 ---- */
+    function readAllEntries(dirEntry){
+      return new Promise(res=>{
+        const rd=dirEntry.createReader(), all=[];
+        const next=()=>rd.readEntries(es=>{ if(!es.length) return res(all); all.push(...es); next(); },()=>res(all));
+        next();
+      });
+    }
+    async function walkEntry(entry,prefix,out){
+      if(!entry) return;
+      if(entry.isFile){ await new Promise(r=>entry.file(f=>{ out.push({file:f,path:prefix+f.name}); r(); },()=>r())); return; }
+      if(entry.isDirectory){ const kids=await readAllEntries(entry); for(const k of kids) await walkEntry(k,prefix+entry.name+'/',out); }
+    }
+    window.addEventListener('drop',async e=>{
+      const dt=e.dataTransfer; if(!dt) return;
+      if([...(dt.types||[])].includes('text/x-shelf-book')) return;          // 書庫內部拖曳
+      const entries=[...(dt.items||[])].filter(it=>it.kind==='file').map(it=>it.webkitGetAsEntry&&it.webkitGetAsEntry()).filter(Boolean);
+      const hasDir=entries.some(en=>en.isDirectory);
+      const files=[...(dt.files||[])].filter(f=>OK.test(f.name));
+      if(!hasDir&&files.length<=1) return;                                   // 單一檔案：交給原本的開檔流程
+      e.preventDefault(); e.stopImmediatePropagation();
+      try{ const d=el('drop'); if(d) d.classList.remove('over'); }catch(_){}
+      if(hasDir){
+        const out=[]; for(const en of entries) await walkEntry(en,'',out);
+        const dirs=entries.filter(en=>en.isDirectory);
+        importFiles(out,dirs.length===1?dirs[0].name:((typeof shelfFolderForNewBook==='function')?shelfFolderForNewBook():''));
+      }else{
+        importFiles(files.map(f=>({file:f,path:f.name})),(typeof shelfFolderForNewBook==='function')?shelfFolderForNewBook():'');
+      }
+    },true);
+
+    /* ---- 按鈕 ---- */
+    function addButtons(){
+      const ob2=el('openBtn2');
+      if(ob2&&!el('folderBtn2')){
+        const b=document.createElement('button'); b.className='btn'; b.id='folderBtn2'; b.type='button';
+        b.title=isIOS?'一次匯入多個檔案到書庫':'選一個資料夾，裡面的書和論文一次全部匯入書庫（放進同名資料夾）';
+        b.innerHTML='<span class="ico">🗂</span><span class="t">'+(isIOS?'匯入多本':'開啟資料夾')+'</span>'; b.onclick=pickFolder;
+        ob2.insertAdjacentElement('beforebegin',b);
+      }
+      const ob3=el('openBtnFirstRun');
+      if(ob3&&!el('folderBtnFirstRun')){
+        const b=document.createElement('button'); b.className='btn open'; b.id='folderBtnFirstRun'; b.type='button'; b.style.marginLeft='10px';
+        b.innerHTML='<span class="ico">🗂</span> '+(isIOS?'一次匯入多本':'開啟整個資料夾'); b.onclick=pickFolder;
+        const after=el('urlBtnFirstRun')||ob3; after.insertAdjacentElement('afterend',b);
+      }
+    }
+    function addTile(){
+      const grid=el('mExtraGrid'); if(!grid||el('mFolderTile')) return;
+      const t=document.createElement('button'); t.className='m-tile'; t.id='mFolderTile'; t.type='button';
+      t.innerHTML='<span class="em">🗂</span>'+(isIOS?'一次匯入多本':'開啟資料夾');
+      t.onclick=()=>{ const bg=el('mSheetBg'); if(bg) bg.click(); pickFolder(); };
+      grid.appendChild(t);
+    }
+    function init(){
+      addButtons();
+      if(document.body.classList.contains('m-ui')){ const mb=el('mSheetBody'); if(mb) try{ new MutationObserver(()=>setTimeout(addTile,0)).observe(mb,{childList:true}); }catch(e){} }
+    }
+    if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',init); else init();
   })();
 })();

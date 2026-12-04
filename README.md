@@ -14,6 +14,10 @@ PDF（含掃描書 OCR）、Word（.docx）、EPUB、PowerPoint（.pptx）。簡
 
 「🌐 整頁翻譯」在側邊（手機為下方面板）逐段列出目前頁面（雙頁時兩頁）的原文與中文，翻頁自動跟著換；PDF 依行距分段，翻譯來源沿用朗讀設定。書庫可建立資料夾分類：書卡右上角「⋯」可放進資料夾、下載到裝置、打開原始網址或移除；電腦上可把書卡拖到資料夾上。選著某個資料夾時新開的書會直接放進去；刪除資料夾不會刪書。
 
+## 一鍵開啟資料夾
+
+書庫「🗂 開啟資料夾」（首頁、手機 ☰ 選單也有）：選一個資料夾（含子資料夾）或直接把資料夾拖進視窗，裡面的 PDF／EPUB／DOCX／PPTX 一次存進書庫，並放進同名的書庫資料夾；其他檔案略過，已在書庫的書不重複存。iPhone／iPad 不能選資料夾，改為一次多選檔案。
+
 ## 摘要小幫手（論文／書籍）
 
 目錄抽屜「📄 摘要」→「✨ 用 AI 做摘要」：自動擷取全文（PDF 加上「[第 N 頁]」標記），連同提示詞一鍵複製或下載成 .txt，貼給 Claude／ChatGPT／Gemini，再把回覆貼回來即匯入（不需金鑰；回覆可含 ``` 圍欄、前後說明文字或結尾逗號）。有 Gemini 金鑰時可在小幫手內一鍵自動完成。論文格式欄位：`type:"paper"`、`one_sentence`、`citation_apa`、`background`、`research_questions`、`method{}`、`key_findings`、`limitations`、`implications`、`key_terms`、`quotable[{quote,page,why}]`、`sections[{title,title_zh,page,key_points}]`；書籍沿用 `central_thesis`、`core_concepts`、`chapters`（可加 `page`）。摘要可「💾 下載」成 .json，匯回後內容相同。
