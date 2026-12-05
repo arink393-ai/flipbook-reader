@@ -14,6 +14,7 @@
  * 23) 整頁翻譯側邊面板　24) 手機選單加「用網址開啟」「整頁翻譯」
  * 25) 摘要小幫手（免金鑰：複製給 AI → 貼回匯入）＋論文摘要格式＋下載摘要
  * 26) 一鍵開啟資料夾：整個資料夾匯入書庫並放進同名資料夾（可拖曳資料夾；iPhone 改多選檔案）
+ * 27) 平板排版：選單置中、橫放 EPUB 自動雙頁、直放單頁
  */
 (function(){
   'use strict';
@@ -1689,8 +1690,8 @@
         'body.theme-day #ptPanel{background:#fff;color:#101820;border-color:#c9d2db}'+
         'body.theme-sepia #ptPanel{background:#3d3325;color:#fffaf0}'+
         'body.elder-mode #ptPanel .pt-zh{font-size:19px}body.elder-mode #ptPanel .pt-src{font-size:15px}'+
-        '@media (min-width:761px){body.pt-open .stage{right:400px}body.pt-open .nav-arrow.right{right:6px}}'+
-        '@media (max-width:760px){#ptPanel{top:auto;left:0;right:0;bottom:0;width:auto;max-width:none;height:62vh;border-left:none;border-top:1px solid var(--bar-line);border-radius:16px 16px 0 0;box-shadow:0 -10px 30px rgba(0,0,0,.45);z-index:95}}';
+        '@media (min-width:1101px),(min-width:761px) and (orientation:landscape){body.pt-open .stage{right:400px}body.pt-open .nav-arrow.right{right:6px}}'+
+        '@media (max-width:760px),(max-width:1100px) and (orientation:portrait){#ptPanel{top:auto;left:0;right:0;bottom:0;width:auto;max-width:none;height:min(62vh,640px);border-left:none;border-top:1px solid var(--bar-line);border-radius:16px 16px 0 0;box-shadow:0 -10px 30px rgba(0,0,0,.45);z-index:95}}';
       document.head.appendChild(st);
       panel=document.createElement('div'); panel.id='ptPanel'; panel.setAttribute('role','complementary'); panel.setAttribute('aria-label','本頁翻譯');
       panel.innerHTML='<div class="pt-head"><span class="pt-title" id="ptTitle">🌐 本頁翻譯</span>'
@@ -2315,5 +2316,55 @@
       if(document.body.classList.contains('m-ui')){ const mb=el('mSheetBody'); if(mb) try{ new MutationObserver(()=>setTimeout(addTile,0)).observe(mb,{childList:true}); }catch(e){} }
     }
     if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',init); else init();
+  })();
+
+  /* ---------- 27) Android／iPad 平板（7～11 吋）排版 ----------
+   * 平板用觸控介面（body.m-ui），但螢幕比手機大很多：
+   *  - 加上 body.m-tablet：選單面板置中、最寬 640px，不再整片拉滿
+   *  - 沒有自己選過「單頁／雙頁」時自動調整：橫放看 EPUB／Word 用雙頁（像打開的書），直放用單頁；
+   *    PDF 一律單頁（橫放雙頁會把論文縮得太小）。轉向時跟著換；手動選過就照你的選擇。 */
+  (function(){
+    if(!document.body.classList.contains('m-ui')) return;
+    const minSide=Math.min(screen.width||innerWidth,screen.height||innerHeight);
+    if(minSide<540) return;                                   // 手機
+    document.body.classList.add('m-tablet');
+    const st=document.createElement('style');
+    st.textContent=
+      'body.m-tablet .m-sheet{left:50%;right:auto;width:min(640px,100%);transform:translateX(-50%);border-radius:18px 18px 0 0}'+
+      'body.m-tablet .m-topbar .m-title{font-size:15px}'+
+      'body.m-tablet .shelf-grid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}'+
+      '@media (orientation:landscape) and (max-height:620px){body.m-tablet .m-sheet{max-height:86vh}}';
+    document.head.appendChild(st);
+
+    let auto=false; try{ auto=(localStorage.getItem('reader_view')||'')===''; }catch(e){}
+    if(!auto) return;
+    let mine=false;
+    const origSet=window.setView;
+    if(typeof origSet==='function') window.setView=function(){ if(!mine) auto=false; return origSet.apply(this,arguments); };
+    const landscape=()=>innerWidth>innerHeight;
+    // 簡報（.pptx）本身就是橫的，雙頁會縮太小，所以也用單頁
+    const bookLike=name=>/\.(epub|docx)(_\d+)?$/i.test(String(name||''));
+    function want(){ let k=''; try{ k=docType==='flow'?fileKey:''; }catch(e){} return landscape()&&bookLike(k)?'spread':'single'; }
+    function apply(){
+      if(!auto) return;
+      let st; try{ st={loaded:docLoaded(),reading:reading,mode:viewMode,elder:elderMode}; }catch(e){ return; }
+      if(!st.loaded||st.reading||st.elder||st.mode==='continuous') return;
+      const w=want(); if(w===st.mode) return;
+      // 不寫進 reader_view：這是自動調整，不是使用者的選擇
+      try{
+        viewMode=w;
+        if(w==='spread'&&curPage%2===0&&curPage>1) curPage--;
+        imgCache.clear();
+        if(docType==='flow'&&flowRawBlocks.length) repaginateFlow(); else if(pdfDoc) paintBook(); else syncControls();
+      }catch(e){}
+    }
+    const origOpen=window.openAnyFile;
+    if(typeof origOpen==='function') window.openAnyFile=async function(file){
+      // 開書前先決定好單頁／雙頁，避免先排一次版再重排（大本 EPUB 排版要好幾秒）
+      try{ if(auto&&!elderMode&&viewMode!=='continuous') viewMode=landscape()&&bookLike(file&&file.name)?'spread':'single'; }catch(e){}
+      const r=await origOpen.apply(this,arguments); try{ apply(); }catch(e){} return r; };
+    let t=0, lastLand=landscape();
+    window.addEventListener('resize',()=>{ clearTimeout(t); t=setTimeout(()=>{ const l=landscape(); if(l!==lastLand){ lastLand=l; apply(); } },450); });
+    window.__tabletView={want,apply,isAuto:()=>auto};
   })();
 })();

@@ -208,11 +208,14 @@ async function featureChecks(browser,epub){
   const configs=[
     {label:'desktop',viewport:{width:1440,height:900}},
     {label:'laptop',viewport:{width:1180,height:760}},
-    {label:'phone',viewport:{width:390,height:844},isMobile:true,hasTouch:true}
+    {label:'phone',viewport:{width:390,height:844},isMobile:true,hasTouch:true},
+    // Android 平板：7 吋直放、10.5 吋橫放（觸控介面＋平板排版）
+    {label:'tablet7',viewport:{width:600,height:880},screen:{width:600,height:1024},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 14; SM-T220) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'},
+    {label:'tablet10',viewport:{width:1280,height:720},screen:{width:1280,height:800},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 14; SM-X205) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'}
   ];
   try{
     for(const c of configs){
-      const ctx=await browser.newContext({viewport:c.viewport,isMobile:!!c.isMobile,hasTouch:!!c.hasTouch,deviceScaleFactor:1});
+      const ctx=await browser.newContext({viewport:c.viewport,isMobile:!!c.isMobile,hasTouch:!!c.hasTouch,deviceScaleFactor:1,...(c.screen?{screen:c.screen}:{}),...(c.userAgent?{userAgent:c.userAgent}:{})});
       const page=await ctx.newPage();
       page.on('pageerror',e=>issue(c.label,'runtime error: '+e.message));
       page.on('console',m=>{ if(m.type()==='error'&&!/Failed to load resource|net::ERR|favicon/i.test(m.text()))issue(c.label,'console error: '+m.text().slice(0,200)); });

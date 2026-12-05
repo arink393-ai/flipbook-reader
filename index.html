@@ -143,7 +143,12 @@
   .shelf-usage{font-size:12px;color:var(--ink-dim);font-weight:400}
   .shelf-actions{margin-left:auto;display:flex;align-items:center;gap:12px}
   .autosave-mini{display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--ink-dim);cursor:pointer;white-space:nowrap;font-weight:400}
-  @media (max-width:640px){.shelf-actions{gap:8px}.autosave-mini .t,.autosave-mini{font-size:11px}.shelf-actions .btn .t{display:none}}
+  /* 書庫標題列：放不下時把按鈕換到下一行（平板直式、手機），不要把「我的書庫」或按鈕文字擠成兩行 */
+  .shelf h2{flex-wrap:wrap;row-gap:10px}
+  .shelf-actions .btn{white-space:nowrap}
+  @media (max-width:960px){.shelf-actions{margin-left:0;width:100%;flex-wrap:wrap;gap:8px}.shelf-actions .autosave-mini{margin-right:auto}}
+  @media (max-width:640px){.shelf-actions{gap:8px}.autosave-mini .t,.autosave-mini{font-size:11px}}
+  @media (max-width:520px){.shelf-actions .btn .t{display:none}}
   .shelf-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:14px;margin-top:12px}
   .bookcard{position:relative;background:#1c212a;border:1px solid var(--bar-line);border-radius:12px;padding:10px;cursor:pointer;transition:.15s;display:flex;flex-direction:column;gap:7px}
   .bookcard:hover{border-color:var(--brass);transform:translateY(-2px);box-shadow:0 6px 18px rgba(0,0,0,.35)}
@@ -1281,7 +1286,8 @@ function effectiveFlowShape(){
   // 簡報（slides）：橫向螢幕用橫式頁面；直立的手機改用直式，否則一張投影片會被切成十幾頁矮矮的頁面
   // 自動模式一律配合螢幕方向：寬圖多的書／簡報在直立手機上若硬用橫式，一頁只放得下兩三行（一本書被切成八千多頁）
   const wide=stage.clientWidth>=stage.clientHeight;
-  const auto=(detectedFlowShape==='slides'||detectedFlowShape==='landscape') ? (wide?'landscape':'portrait') : detectedFlowShape;
+  // 雙頁時每一頁只有半個螢幕寬，再用橫式頁面會變成兩張矮矮的小頁（平板橫放時很明顯），所以雙頁一律直式
+  const auto=(detectedFlowShape==='slides'||detectedFlowShape==='landscape') ? (wide&&viewMode!=='spread'?'landscape':'portrait') : detectedFlowShape;
   return flowPageShape==='auto' ? auto : flowPageShape;
 }
 function pageSideGap(){ return (IS_MOBILE&&viewMode==='continuous') ? 16 : 90; }
@@ -4977,6 +4983,6 @@ syncElderUi();
 syncControls();
 </script>
 <!-- 增強外掛（PWA 圖示＋朗讀完整單字高亮）；改版時保留這一行即可，邏輯都在外部檔案 -->
-<script src="reader-enhance.js?v=2026.12.04.1"></script>
+<script src="reader-enhance.js?v=2026.12.05.1"></script>
 </body>
 </html>
