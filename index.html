@@ -2642,6 +2642,103 @@ function spanGeom(sp, tlr){
   const st=sp.style||{};
   return { top:px(st.top), left:px(st.left), fs:px(st.fontSize), width:0 };
 }
+/* ---------- 版面區塊分析（論文雙欄、左側 Keywords／右側 Abstract 這類並排區塊）----------
+   輸入：文字片段 [{left,top,width,fs,t,...}]（同一座標系）。輸出：依閱讀順序排好的區塊，每塊是由上到下的行。
+   1. 先依高度分成「同一高度的一列」，再在大空隙處切開（欄與欄之間的溝）。
+      為了不把單欄文章裡偶爾較寬的字距誤判成分欄，這個空隙必須在好幾列的同一個位置重複出現才算。
+   2. 上下相鄰、左右重疊、字級相近的行接成同一區塊。
+   3. 區塊用 XY-cut 排閱讀順序：能左右切（分欄）就先左右切，否則上下切。 */
+function layoutBlocks(items){
+  if(!items||!items.length)return [];
+  const H=it=>it.fs||12;
+  const byTop=items.slice().sort((a,b)=>a.top-b.top||a.left-b.left);
+  const bands=[];let B=null;
+  for(const it of byTop){
+    if(B&&(it.top-B.top)<=H(it)*0.6)B.items.push(it);
+    else{B={top:it.top,items:[it]};bands.push(B);}
+  }
+  // 每一列依左右切成片段，記下可能的「欄間空隙」
+  const cands=[];
+  bands.forEach((b,bi)=>{
+    b.items.sort((x,y)=>x.left-y.left);
+    b.cuts=[];
+    for(let i=1;i<b.items.length;i++){
+      const a=b.items[i-1],c=b.items[i];
+      let right=a.left+(a.width||0); for(let k=0;k<i;k++){const z=b.items[k];right=Math.max(right,z.left+(z.width||0));}
+      const gap=c.left-right, h=Math.max(H(a),H(c));
+      // 左邊只有「1.」「a」「*」這種短標號時不切（章節編號、上標與後面的字是同一行）
+      const leftTxt=b.items.slice(0,i).map(z=>z.t||'').join('').replace(/\s/g,''), rightTxt=b.items.slice(i).map(z=>z.t||'').join('').replace(/\s/g,'');
+      const label=t=>t.length<=3||/^[(（]?[0-9ivxIVX]+([.．][0-9]+)*[.．)）]?$/.test(t);
+      if(gap>h*0.85&&!label(leftTxt)&&!label(rightTxt)){ const cut={bi,i,x1:right,x2:c.left}; b.cuts.push(cut); cands.push(cut); }
+    }
+  });
+  // 只有在 3 列以上同一位置都有空隙時，才當成真正的欄間空隙
+  const ok=new Set();
+  cands.forEach(c=>{
+    const bandsHit=new Set([c.bi]);
+    cands.forEach(d=>{ if(d!==c&&d.bi!==c.bi&&Math.min(c.x2,d.x2)-Math.max(c.x1,d.x1)>0)bandsHit.add(d.bi); });
+    if(bandsHit.size>=3)ok.add(c);
+  });
+  const frags=[];
+  bands.forEach(b=>{
+    let start=0;
+    const push=(s,e)=>{ const its=b.items.slice(s,e); if(!its.length)return;
+      const left=Math.min(...its.map(x=>x.left)), right=Math.max(...its.map(x=>x.left+(x.width||0))), top=Math.min(...its.map(x=>x.top));
+      const m={}; its.forEach(x=>{const k=Math.round(H(x));m[k]=(m[k]||0)+(x.t||'').length;}); let fs=0,best=-1; for(const k in m){if(m[k]>best){best=m[k];fs=+k;}}
+      frags.push({top,left,right,fs:fs||12,items:its}); };
+    b.cuts.filter(c=>ok.has(c)).forEach(c=>{ push(start,c.i); start=c.i; });
+    push(start,b.items.length);
+  });
+  // 片段接成區塊
+  frags.sort((a,b)=>a.top-b.top||a.left-b.left);
+  const blocks=[];
+  for(const f of frags){
+    let best=null,bestOv=0;
+    for(const bl of blocks){
+      const last=bl.lines[bl.lines.length-1];
+      const dy=f.top-last.top, pitch=Math.max(f.fs,last.fs);
+      if(dy<=0||dy>pitch*2.1)continue;
+      if(Math.abs(f.fs-bl.fs)>bl.fs*0.3)continue;
+      const ov=Math.min(f.right,bl.right)-Math.max(f.left,bl.left);
+      if(ov<=0)continue;
+      // 不能跨越其他區塊正在佔用的欄（避免整行標題把兩欄接在一起）
+      if(ov>bestOv){best=bl;bestOv=ov;}
+    }
+    if(best){ best.lines.push(f); best.left=Math.min(best.left,f.left); best.right=Math.max(best.right,f.right); best.bottom=f.top+f.fs; }
+    else blocks.push({lines:[f],left:f.left,right:f.right,top:f.top,bottom:f.top+f.fs,fs:f.fs});
+  }
+  // XY-cut 排順序
+  const med=(()=>{const a=frags.map(f=>f.fs).sort((x,y)=>x-y);return a[Math.floor(a.length/2)]||12;})();
+  function split(list,axis){
+    const lo=axis==='x'?'left':'top', hi=axis==='x'?'right':'bottom';
+    const s=list.slice().sort((a,b)=>a[lo]-b[lo]);
+    const groups=[];let g=[s[0]],end=s[0][hi];
+    for(let i=1;i<s.length;i++){
+      const gap=s[i][lo]-end;
+      if(gap>(axis==='x'?med*0.8:0)){groups.push(g);g=[s[i]];}
+      else g.push(s[i]);
+      end=Math.max(end,s[i][hi]);
+    }
+    groups.push(g);
+    return groups;
+  }
+  function order(list){
+    if(list.length<=1)return list;
+    let gs=split(list,'x');
+    if(gs.length>1)return gs.flatMap(order);
+    gs=split(list,'y');
+    // 上下相鄰的幾段若都在同一條欄間空隙左右分開（例如「ARTICLE INFO｜ABSTRACT」標題列＋下面兩欄內容），
+    // 先合起來再左右切，標題才會跟著自己那一欄讀
+    const merged=[];
+    gs.forEach(g=>{ const last=merged[merged.length-1];
+      if(last&&split(last,'x').length>1&&split(g,'x').length>1&&split(last.concat(g),'x').length>1) merged[merged.length-1]=last.concat(g);
+      else merged.push(g); });
+    gs=merged;
+    if(gs.length>1)return gs.flatMap(order);
+    return list.slice().sort((a,b)=>a.top-b.top||a.left-b.left);
+  }
+  return order(blocks);
+}
 function buildSentences(spans, tl){
   const tlr=(tl&&tl.getBoundingClientRect)?tl.getBoundingClientRect():null;
   const pageH=(tlr&&tlr.height)||(tl&&tl.offsetHeight)||curH||0;
@@ -2665,14 +2762,9 @@ function buildSentences(spans, tl){
   // ----- geometric reading order: this PDF's text-stream order is often NOT reading
   //       order, so cluster fragments into visual lines (top→bottom) and read each
   //       line left→right. This keeps inline italic/bold in place and never jumps. -----
-  const byTop=items.slice().sort((a,b)=> a.top-b.top || a.left-b.left);
-  const lines=[]; let L=null;
-  for(const it of byTop){
-    const h=it.fs||12;
-    if(L && (it.top-L.top) <= h*0.6){ L.items.push(it); }
-    else { L={ top:it.top, items:[it] }; lines.push(L); }
-  }
-  lines.forEach(l=>l.items.sort((a,b)=>a.left-b.left));   // order left→right within each line
+  // 先分出版面區塊（分欄、並排的 Keywords／Abstract），再依區塊順序逐行讀；句子不會跨區塊
+  const lines=[];
+  layoutBlocks(items).forEach((bl,bi)=>bl.lines.forEach(f=>{ lines.push({top:f.top,items:f.items.slice().sort((a,b)=>a.left-b.left),block:bi}); }));
   // a line's representative size = the size covering the most characters (ignores drop-caps/superscripts)
   const lineSize=l=>{ const m={}; l.items.forEach(x=>{const k=Math.round(x.fs);m[k]=(m[k]||0)+x.t.length;});
     let sz=0,best=-1; for(const k in m){ if(m[k]>best){best=m[k];sz=+k;} } return sz; };
@@ -2697,16 +2789,17 @@ function buildSentences(spans, tl){
   // group consecutive lines into heading runs vs body runs
   const segs=[];let cur=null;
   for(const l of kept){
+    if(cur&&cur.block!==l.block){ segs.push(cur); cur=null; }   // 換區塊就斷開
     const big=isBig(l);
     if(big){
       if(cur&&cur.heading){
         const prevTop=cur.lines[cur.lines.length-1].top;
-        if(Math.abs(l.top-prevTop) > lineSize(l)*2){ segs.push(cur); cur={heading:true,lines:[l]}; }
+        if(Math.abs(l.top-prevTop) > lineSize(l)*2){ segs.push(cur); cur={heading:true,lines:[l],block:l.block}; }
         else cur.lines.push(l);
-      } else { if(cur)segs.push(cur); cur={heading:true,lines:[l]}; }
+      } else { if(cur)segs.push(cur); cur={heading:true,lines:[l],block:l.block}; }
     } else {
       if(cur&&!cur.heading) cur.lines.push(l);
-      else { if(cur)segs.push(cur); cur={heading:false,lines:[l]}; }
+      else { if(cur)segs.push(cur); cur={heading:false,lines:[l],block:l.block}; }
     }
   }
   if(cur)segs.push(cur);
@@ -4983,6 +5076,6 @@ syncElderUi();
 syncControls();
 </script>
 <!-- 增強外掛（PWA 圖示＋朗讀完整單字高亮）；改版時保留這一行即可，邏輯都在外部檔案 -->
-<script src="reader-enhance.js?v=2026.12.05.1"></script>
+<script src="reader-enhance.js?v=2026.12.09.1"></script>
 </body>
 </html>

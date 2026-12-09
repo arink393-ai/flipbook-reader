@@ -110,5 +110,15 @@ const {pathToFileURL}=require('node:url');
       return {added:mid-before,again:again-mid,inFolder,cur,btn:!!document.getElementById('folderBtn2')};});
     assert.deepEqual(batch,{added:2,again:0,inFolder:2,cur:'課程講義',btn:true});
     assert.deepEqual(errors,[]);console.log('PASS folder import adds books into a same-named shelf folder');
+    // 版面區塊：左右兩欄同高度的行不能混在一起；單欄文字裡偶爾的大字距不能被當成分欄
+    const lay=await page.evaluate(()=>{
+      const it=(left,top,t,w)=>({left,top,width:w||180,fs:12,t});
+      const two=[it(0,0,'Keywords:',60),it(260,0,'Abstract text line one'),it(0,16,'Multimodal communication'),it(260,16,'line two of abstract'),it(0,32,'Audio-slide presentation'),it(260,32,'line three of abstract'),it(260,48,'line four')];
+      const order=layoutBlocks(two).map(b=>b.lines.map(l=>l.items.map(x=>x.t).join(' ')).join(' / '));
+      const one=[it(0,0,'A single column line',150),it(175,0,'continues here',150),it(0,16,'next line of the same paragraph',330),it(0,32,'third line',330)];
+      return {order,single:layoutBlocks(one).length};});
+    assert.deepEqual(lay.order,['Keywords: / Multimodal communication / Audio-slide presentation','Abstract text line one / line two of abstract / line three of abstract / line four']);
+    assert.equal(lay.single,1);
+    assert.deepEqual(errors,[]);console.log('PASS layout blocks keep side-by-side columns apart');
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

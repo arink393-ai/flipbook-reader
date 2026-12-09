@@ -1621,34 +1621,40 @@
     async function pdfParagraphs(idx){
       const page=await pdfDoc.getPage(idx);
       const tc=await page.getTextContent();
-      const lines=[]; let cur=null;
+      const vp=page.getViewport({scale:1});
+      // 轉成頁面座標（左上為原點），交給主程式的版面區塊分析：分欄、並排的 Keywords／Abstract 各自成段
+      const items=[];
       (tc.items||[]).forEach(it=>{
-        if(!it||typeof it.str!=='string') return;
-        const y=it.transform?it.transform[5]:0, x=it.transform?it.transform[4]:0, h=Math.abs(it.height||(it.transform?it.transform[3]:10))||10;
-        if(!cur||Math.abs(y-cur.y)>h*0.5){ cur={y,x,h,text:'',x2:x}; lines.push(cur); }
-        cur.text+=(cur.text&&!/\s$/.test(cur.text)&&it.str&&!/^\s/.test(it.str)&&(x-cur.x2)>h*0.15?' ':'')+it.str;
-        cur.x2=x+(it.width||0); cur.h=Math.max(cur.h,h);
-        if(it.hasEOL) cur=null;
+        if(!it||typeof it.str!=='string'||!it.str.trim()) return;
+        let tx; try{ tx=pdfjsLib.Util.transform(vp.transform,it.transform); }catch(e){ return; }
+        const fs=Math.hypot(tx[2],tx[3])||Math.abs(it.height)||10;
+        items.push({left:tx[4],top:tx[5]-fs,width:it.width||0,fs,t:it.str});
       });
-      const L=lines.map(l=>({...l,text:l.text.replace(/\s+/g,' ').trim()})).filter(l=>l.text);
-      if(!L.length) return [];
-      const gaps=[]; for(let i=1;i<L.length;i++){ const g=L[i-1].y-L[i].y; if(g>0) gaps.push(g); }
-      gaps.sort((a,b)=>a-b); const med=gaps.length?gaps[Math.floor(gaps.length/2)]:12;
-      const widths=L.map(l=>l.x2-l.x).sort((a,b)=>a-b), wmed=widths[Math.floor(widths.length*0.75)]||1;
-      const paras=[]; let p='';
-      L.forEach((l,i)=>{
-        const prev=L[i-1];
-        let brk=!prev;
-        if(prev){
-          const g=prev.y-l.y;
-          if(g<=0||g>med*1.45) brk=true;                                         // 空行／換欄
-          else if((prev.x2-prev.x)<wmed*0.7&&/[.!?:。！？：]["”’)]?$/.test(prev.text)) brk=true;   // 上一行是段落結尾的短行
-          else if(Math.abs(l.h-prev.h)>prev.h*0.35) brk=true;                    // 字級變了（標題）
-        }
-        if(brk&&p){ paras.push(p); p=''; }
-        p=p?(/-$/.test(p)&&/^[a-z]/.test(l.text)?p.slice(0,-1)+l.text:p+' '+l.text):l.text;
+      if(!items.length) return [];
+      const blocks=typeof layoutBlocks==='function'?layoutBlocks(items):[{lines:items.map(i=>({top:i.top,left:i.left,right:i.left+i.width,fs:i.fs,items:[i]}))}];
+      const paras=[];
+      blocks.forEach(bl=>{
+        const L=bl.lines.map(f=>({top:f.top,left:f.left,right:f.right,h:f.fs,text:f.items.slice().sort((a,b)=>a.left-b.left).map(x=>x.t).join(' ').replace(/\s+/g,' ').trim()})).filter(l=>l.text);
+        if(!L.length) return;
+        const gaps=[]; for(let i=1;i<L.length;i++){ const g=L[i].top-L[i-1].top; if(g>0) gaps.push(g); }
+        gaps.sort((a,b)=>a-b); const med=gaps.length?gaps[Math.floor(gaps.length/2)]:L[0].h*1.2;
+        const widths=L.map(l=>l.right-l.left).sort((a,b)=>a-b), wmed=widths[Math.floor(widths.length*0.75)]||1;
+        let p='';
+        L.forEach((l,i)=>{
+          const prev=L[i-1];
+          let brk=false;
+          if(prev){
+            const g=l.top-prev.top;
+            if(g<=0||g>med*1.45) brk=true;                                         // 空行
+            else if(l.text.length<30&&/[:：]$/.test(l.text)) brk=true;             // 「Keywords:」這類小標題另起一段
+            else if((prev.right-prev.left)<wmed*0.7&&/[.!?:。！？：]["”’)]?$/.test(prev.text)) brk=true;   // 上一行是段落結尾的短行
+            else if(Math.abs(l.h-prev.h)>prev.h*0.35) brk=true;                    // 字級變了（標題）
+          }
+          if(brk&&p){ paras.push(p); p=''; }
+          p=p?(/-$/.test(p)&&/^[a-z]/.test(l.text)?p.slice(0,-1)+l.text:p+' '+l.text):l.text;
+        });
+        if(p) paras.push(p);
       });
-      if(p) paras.push(p);
       return paras.filter(t=>!/^\d{1,4}$/.test(t.trim()));
     }
     async function pageParagraphs(idx){
